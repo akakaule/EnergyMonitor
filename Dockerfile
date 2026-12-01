@@ -1,7 +1,7 @@
 # Build context is the repository root:  docker build -t energy-monitor .
 
 # 1. The PWA. Vite writes into src/EnergyMonitor.Web/wwwroot, which the web host serves.
-FROM node:24-alpine AS frontend
+FROM node:25-alpine AS frontend
 WORKDIR /repo/src/frontend
 COPY src/frontend/package.json src/frontend/package-lock.json ./
 RUN npm ci
