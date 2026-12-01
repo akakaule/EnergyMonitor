@@ -282,6 +282,7 @@ main > .small {
 }
 
 .card-link {
+  position: relative;
   display: flex;
   flex-direction: column;
   color: inherit;
@@ -289,8 +290,25 @@ main > .small {
   transition: box-shadow 0.15s, border-color 0.15s, transform 0.15s;
 }
 
+/* The heading's link covers the whole card, so the card opens wherever it is clicked. */
+.card-target {
+  color: inherit;
+  text-decoration: none;
+}
+
+.card-target::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.card-target:focus-visible {
+  outline: none;
+}
+
 .card-link:hover,
-.card-link:focus-visible {
+.card-link:has(.card-target:focus-visible) {
   border-color: var(--accent);
   box-shadow: var(--shadow-lift);
   transform: translateY(-1px);
@@ -314,9 +332,43 @@ main > .small {
 }
 
 .card-link:hover .card-head h2::after,
-.card-link:focus-visible .card-head h2::after {
+.card-link:has(.card-target:focus-visible) .card-head h2::after {
   color: var(--accent);
   transform: translateX(3px);
+}
+
+.card-temps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 10px 0 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-temps strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.temp-when {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+/* Above the card's link, so pressing the button does not open the property. */
+.card-visit {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.card-visit .note {
+  margin: 0;
 }
 
 .hero {

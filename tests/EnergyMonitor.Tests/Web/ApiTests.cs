@@ -5,6 +5,7 @@ using EnergyMonitor.Core.Abstractions;
 using EnergyMonitor.Core.Model;
 using EnergyMonitor.FakeUpstreams;
 using EnergyMonitor.Web.Auth;
+using EnergyMonitor.Web.Storage;
 
 namespace EnergyMonitor.Tests.Web;
 
@@ -37,6 +38,7 @@ public class ApiTests : IAsyncLifetime
         { "GET", "/api/properties/sommerhus/alerts" },
         { "GET", "/api/alerts?state=open" },
         { "POST", "/api/alerts/sommerhus~LowConsumption~2026-11-06/acknowledge" },
+        { "PUT", "/api/properties/sommerhus/visit" },
         { "GET", "/api/properties/sommerhus/rules" },
         { "PUT", "/api/properties/sommerhus/rules/LowConsumption" },
         { "GET", "/api/system/health" },
@@ -161,6 +163,53 @@ public class ApiTests : IAsyncLifetime
         Assert.Equal("…0028", sommerhus.GetProperty("meteringPoint").GetString());
         Assert.DoesNotContain(FakeState.Sommerhus, raw);
         Assert.Equal("no-store", json.Headers.CacheControl?.ToString());
+    }
+
+    [Fact]
+    public async Task Visit_CanBeStartedAndEndedByAViewer_AndItsDaysRaiseNoConsumptionAlarm()
+    {
+        using var app = new AppFactory();
+        app.Fake.DayFactors[(FakeState.Sommerhus, new DateOnly(2026, 11, 6))] = 0.15;
+        await app.SeedPropertiesAsync();
+        // They arrived on the 5th (16:00 local) and are still there, so the low 6th is not an alarm.
+        var arrived = new DateTimeOffset(2026, 11, 5, 15, 0, 0, TimeSpan.Zero);
+        await app.Get<VisitStore>().UpsertAsync(new Visit("sommerhus", arrived, null), default);
+        await app.SyncAsync();
+        Assert.DoesNotContain(await app.EventsAsync(), e => e.RuleType is RuleType.LowConsumption or RuleType.HighConsumption);
+
+        using var viewer = app.ClientFor(AppFactory.Viewer);
+        var sommerhus = (await viewer.GetJsonAsync("/api/properties"))[1];
+        Assert.True(sommerhus.GetProperty("latestDuringVisit").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, sommerhus.GetProperty("deviationPercent").ValueKind);
+        Assert.Equal(arrived, sommerhus.GetProperty("visit").GetProperty("startedAtUtc").GetDateTimeOffset());
+        Assert.False(sommerhus.GetProperty("isHolidayHome").GetBoolean());
+
+        // Pressing again keeps the visit that started first; leaving ends it now.
+        var again = await viewer.PutAsJsonAsync("/api/properties/sommerhus/visit", new { present = true });
+        Assert.Equal(arrived, (await again.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("visit").GetProperty("startedAtUtc").GetDateTimeOffset());
+        var left = await viewer.PutAsJsonAsync("/api/properties/sommerhus/visit", new { present = false });
+        Assert.Equal(JsonValueKind.Null, (await left.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("visit").ValueKind);
+        Assert.Equal(app.Time.GetUtcNow(), Assert.Single(await app.Get<VisitStore>().ListAsync("sommerhus", default)).EndedAtUtc);
+        Assert.Equal(HttpStatusCode.NotFound, (await viewer.PutAsJsonAsync("/api/properties/findes-ikke/visit", new { present = true })).StatusCode);
+    }
+
+    [Fact]
+    public async Task HolidayHome_IsSetInSettings_AndTurningItOffEndsTheVisit()
+    {
+        using var admin = _app.ClientFor(AppFactory.Admin);
+        var put = (bool? holiday) => admin.PutAsJsonAsync("/api/admin/properties/sommerhus", new { name = "Sommerhus", meteringPointId = "", monitoringEnabled = true, isHolidayHome = holiday });
+
+        Assert.Equal(HttpStatusCode.NoContent, (await put(true)).StatusCode);
+        Assert.True((await _app.Get<IPropertyStore>().GetAsync("sommerhus", default))!.IsHolidayHome);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync("/api/properties/sommerhus/visit", new { present = true })).StatusCode);
+
+        // A client that does not send the flag leaves it and the visit alone.
+        Assert.Equal(HttpStatusCode.NoContent, (await put(null)).StatusCode);
+        Assert.True(Assert.Single(await _app.Get<VisitStore>().ListAsync("sommerhus", default)).IsOpen);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await put(false)).StatusCode);
+        Assert.False((await _app.Get<IPropertyStore>().GetAsync("sommerhus", default))!.IsHolidayHome);
+        Assert.False(Assert.Single(await _app.Get<VisitStore>().ListAsync("sommerhus", default)).IsOpen);
     }
 
     [Fact]

@@ -77,6 +77,35 @@ public class RuleEngineTests
     }
 
     [Fact]
+    public void VisitDays_AreNotJudged_AndAreLeftOutOfTheBaseline()
+    {
+        // The family was there for a long weekend: the heat was on and the days were high.
+        var days = TestData.History(D.AddDays(-3), 14, 8);
+        days.AddRange([TestData.Day(D.AddDays(-3), 40), TestData.Day(D.AddDays(-2), 40), TestData.Day(D.AddDays(-1), 40)]);
+        days.Add(TestData.Day(D, 1.2));
+        var visit = new Visit("sommerhus", TestData.Noon(D.AddDays(-3)), TestData.Noon(D.AddDays(-1)));
+
+        var result = RuleEngine.EvaluateProperty(
+            TestData.Sommerhus(), TestData.DefaultRules(), days, [], D.AddDays(-7), TestData.Noon(D.AddDays(1)), TestData.Zone,
+            Visits.Days([visit], TestData.Noon(D.AddDays(1)), TestData.Zone));
+
+        // No alarm for the visit days, and the low day after it is measured against the empty house's 8 kWh.
+        var e = Assert.Single(result.Created);
+        Assert.Equal((RuleType.LowConsumption, D, 8.0), (e.RuleType, e.FirstLocalDate, e.Baseline!.Value));
+    }
+
+    [Fact]
+    public void VisitDays_RunFromTheDayOfArrival_ToTheDayOfDeparture_OrToNowWhileOpen()
+    {
+        var arrived = new DateTimeOffset(2026, 11, 5, 22, 30, 0, TimeSpan.Zero); // 23:30 local on the 5th
+        var left = new DateTimeOffset(2026, 11, 6, 23, 30, 0, TimeSpan.Zero); // 00:30 local on the 7th
+
+        Assert.Equal([D.AddDays(-1), D, D.AddDays(1)], Visits.Days([new Visit("sommerhus", arrived, left)], left, TestData.Zone).Order());
+        Assert.Equal([D.AddDays(-1), D], Visits.Days([new Visit("sommerhus", arrived, null)], TestData.Noon(D), TestData.Zone).Order());
+        Assert.Empty(Visits.Days([], TestData.Noon(D), TestData.Zone));
+    }
+
+    [Fact]
     public void RepeatedEvaluation_OfTheSameData_CreatesNothingMore()
     {
         var days = TestData.History(D, 14, 8);

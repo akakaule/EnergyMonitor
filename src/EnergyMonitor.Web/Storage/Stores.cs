@@ -198,3 +198,28 @@ public sealed class OutboxStore(ITableBackend tables) : IOutboxStore
         }
     }
 }
+
+/// <summary>Visits: partition <c>{property}</c>, row the start in UTC ticks, so they come back in order.</summary>
+public sealed class VisitStore(ITableBackend tables)
+{
+    private const string Table = "visits";
+
+    public async Task<IReadOnlyList<Visit>> ListAsync(string propertyId, CancellationToken ct) =>
+        [.. (await tables.QueryAsync(Table, propertyId, null, null, null, ct)).Select(StoreJson.Read<Visit>).OrderBy(v => v.StartedAtUtc)];
+
+    public Task UpsertAsync(Visit visit, CancellationToken ct) =>
+        tables.UpsertAsync(Table, [new Row(visit.PropertyId, visit.StartedAtUtc.UtcTicks.ToString("D19", CultureInfo.InvariantCulture), StoreJson.Write(visit))], ct);
+
+    /// <summary>Ends the open visit, if there is one, at <paramref name="now"/>. Returns the ended visit.</summary>
+    public async Task<Visit?> EndAsync(string propertyId, DateTimeOffset now, CancellationToken ct)
+    {
+        if ((await ListAsync(propertyId, ct)).LastOrDefault(v => v.IsOpen) is not { } open)
+        {
+            return null;
+        }
+
+        var ended = open with { EndedAtUtc = now < open.StartedAtUtc ? open.StartedAtUtc : now };
+        await UpsertAsync(ended, ct);
+        return ended;
+    }
+}

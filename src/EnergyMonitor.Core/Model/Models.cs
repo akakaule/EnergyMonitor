@@ -20,6 +20,22 @@ public sealed record Property(
     public double? Latitude { get; init; }
 
     public double? Longitude { get; init; }
+
+    /// <summary>
+    /// A holiday home: the overview offers a button to say that someone is there, and the days of such a
+    /// <see cref="Visit"/> are left out of the consumption alarms and the baseline.
+    /// </summary>
+    public bool IsHolidayHome { get; init; }
+}
+
+/// <summary>
+/// A stay at a property, from "Vi er i …" to "Vi er taget hjem". Open while <see cref="EndedAtUtc"/> is null.
+/// Every local day it touches is a visit day: consumption then follows the people, not the house.
+/// </summary>
+public sealed record Visit(string PropertyId, DateTimeOffset StartedAtUtc, DateTimeOffset? EndedAtUtc)
+{
+    [JsonIgnore]
+    public bool IsOpen => EndedAtUtc is null;
 }
 
 /// <summary>Quality of one source interval. <see cref="Missing"/> and <see cref="Incomplete"/> never carry a usable value.</summary>
@@ -91,6 +107,9 @@ public enum RuleType
 
     /// <summary>System: Sensibo cannot be reached or rejects the API key.</summary>
     SensiboFailure,
+
+    /// <summary>Heat pump: the indoor temperature has fallen fast although the heat pump is heating.</summary>
+    IndoorTemperatureDrop,
 }
 
 /// <summary>Parameters of a rule. Only the fields relevant to the rule type are used.</summary>
@@ -124,6 +143,12 @@ public sealed record RuleParams
     /// <summary>Heat pump offline: minutes since the device was last seen by Sensibo.</summary>
     public int OfflineMinutes { get; init; } = 60;
 
+    /// <summary>Temperature drop: raised when the indoor temperature is this many degrees below the highest of the last <see cref="DropHours"/>.</summary>
+    public double DropC { get; init; } = 3;
+
+    /// <summary>Temperature drop: the window the fall is measured over.</summary>
+    public int DropHours { get; init; } = 6;
+
     public static RuleParams DefaultFor(RuleType type) => type switch
     {
         RuleType.LowConsumption => new RuleParams { ThresholdPercent = 50 },
@@ -146,7 +171,7 @@ public sealed record AlertRule(
 
     /// <summary>The extra rule types of a property with a linked heat pump.</summary>
     public static readonly IReadOnlyList<RuleType> HeatPumpRuleTypes =
-        [RuleType.IndoorTooCold, RuleType.HeatPumpOffline];
+        [RuleType.IndoorTooCold, RuleType.IndoorTemperatureDrop, RuleType.HeatPumpOffline];
 
     public static AlertRule Default(string propertyId, RuleType type, DateTimeOffset now) =>
         new(type.ToString(), propertyId, type, true, RuleParams.DefaultFor(type), now);

@@ -1,6 +1,6 @@
 # Energy Monitor
 
-Private monitoring of electricity consumption for a home and a summer house. It imports consumption from Energinet's [Eloverblik Customer API](https://api.eloverblik.dk/CustomerApi/index.html), shows it in a mobile-friendly dashboard (installable as a PWA), sends a daily status report on Telegram, and raises alarms when a day's consumption is unusually low or high, when data stops arriving, or when the data source fails. With electricity prices enabled it shows what a kWh costs hour by hour today and tomorrow, and when it is cheapest (see [Hourly prices](#hourly-prices-today-and-tomorrow)). With a position on a property it fetches the outdoor temperature and shows how much of the consumption the cold explains (see [Consumption and outdoor temperature](#consumption-and-outdoor-temperature)). It also monitors and controls the summer house's heat pump through [Sensibo](https://sensibo.github.io/), records its temperature history, and raises a frost alarm when the house gets too cold (see [Heat pump](#heat-pump-sensibo)).
+Private monitoring of electricity consumption for a home and a summer house. It imports consumption from Energinet's [Eloverblik Customer API](https://api.eloverblik.dk/CustomerApi/index.html), shows it in a mobile-friendly dashboard (installable as a PWA), sends a daily status report on Telegram, and raises alarms when a day's consumption is unusually low or high, when data stops arriving, or when the data source fails. With electricity prices enabled it shows what a kWh costs hour by hour today and tomorrow, and when it is cheapest (see [Hourly prices](#hourly-prices-today-and-tomorrow)). With a position on a property it fetches the outdoor temperature and shows how much of the consumption the cold explains (see [Consumption and outdoor temperature](#consumption-and-outdoor-temperature)). It also monitors and controls the summer house's heat pump through [Sensibo](https://sensibo.github.io/), records its temperature history, and raises an alarm when the house gets too cold or cools fast although the pump is heating (see [Heat pump](#heat-pump-sensibo)).
 
 This is the v1 of `energy-monitor-mvp-spec.md`. The user interface and all messages are in Danish; times are `Europe/Copenhagen`.
 
@@ -63,7 +63,7 @@ cd src/frontend && npm ci && npm run build && cd ../..   # builds the PWA into t
 aspire run                                               # or: dotnet run --project src/EnergyMonitor.AppHost
 ```
 
-Open <http://localhost:5090>. Locally you are signed in as `dev@local` (admin) and the app talks to the fake Eloverblik and Telegram at <http://localhost:5099>. Under **Indstillinger**: *Hent målepunkter*, create *Hjem* and *Sommerhus*, then *Synkronisér nu*.
+Open <http://localhost:5090>. Locally you are signed in as `dev@local` (admin) and the app talks to the fake Eloverblik, Telegram, Sensibo and weather service at <http://localhost:5099>. Under **Indstillinger**: *Hent målepunkter*, create *Hjem* and *Sommerhus*, then *Synkronisér nu*.
 
 Try the scenarios (then press *Synkronisér nu*):
 
@@ -75,6 +75,7 @@ curl -X POST http://localhost:5099/control/scenario/telegram-down  # Telegram fa
 curl -X POST http://localhost:5099/control/scenario/heating        # summer house: consumption follows the fake outdoor temperature
 curl -X POST http://localhost:5099/control/scenario/weather-down   # the weather service answers 429
 curl -X POST http://localhost:5099/control/scenario/cold           # heat pump: 3,5 °C indoors (frost alarm)
+curl -X POST http://localhost:5099/control/scenario/cooling        # heat pump: on heat at 16 °C, but cooled from 16 to 12 °C in 4 hours (drop alarm)
 curl -X POST http://localhost:5099/control/scenario/offline        # heat pump: lost its connection 3 hours ago
 curl -X POST http://localhost:5099/control/scenario/sensibo-down   # Sensibo answers 503
 curl -X POST http://localhost:5099/control/scenario/normal         # reset
@@ -150,12 +151,14 @@ The electricity rules are evaluated only on complete Danish calendar days; the h
 | Missing data | No new complete day for 72 hours | `Data mangler` (not a consumption alarm) |
 | Source failure | 3 consecutive failed syncs, or a rejected or expired token | Technical alarm |
 | Indoor too cold (heat pump) | Latest indoor temperature below 5 °C | `Observer`, then `Alarm` after 120 minutes; closes at 6 °C |
+| Indoor temperature drop (heat pump) | Indoor temperature 3 °C below the highest of the last 6 hours, while the heat pump is on heat (or auto) and the house is more than 1 °C below its target | `Alarm`; closes when the house is back within 1 °C of where it fell from (or of the target, if lower), when the pump is turned off or set to cool, or when a visit starts |
 | Heat pump offline | Not seen by Sensibo for more than 60 minutes | `Alarm` |
 | Sensibo failure | 3 consecutive failed collections, or a rejected API key | Technical alarm |
 
 - The median excludes the analysed day and needs at least 7 complete days; until then the dashboard shows *Utilstrækkelig historik* and the relative rules are off.
 - An event is unique on (property, rule, first affected day). Repeated syncs and restarts cannot duplicate it, and a closed event is never reopened for the same day. A heat pump rule that clears and triggers again on the same day raises a second event (`…~2026-11-14~1`), so a second cold spell is never silent.
 - The observed value, median, threshold and rule parameters are stored with the event as a snapshot.
+- **Visits.** A property marked *Fritidsbolig* under Indstillinger gets a button on Oversigt: *Vi er i Sommerhus*, and then *Vi er taget hjem*. Any signed-in user may press it (`PUT /api/properties/{id}/visit`). Every local day a visit touches, from the day of arrival to the day of departure, is left out of the low and high consumption rules and out of the median, as if it had not been measured. The temperature drop rule is paused too, since airing out or an open door would set it off. Missing data, the frost and offline alarms and the technical rules are not affected. While a visit is open, the daily report says so every day, so a forgotten visit does not keep the alarms quiet unnoticed. Turning *Fritidsbolig* off ends an open visit.
 - A failed Telegram delivery stays in an outbox and is retried every minute for up to 72 hours. The event itself is not touched.
 
 ## Running on a private Linux machine (Tailscale)
@@ -289,6 +292,7 @@ For a property with a position (latitude and longitude under Indstillinger → t
 - `GET /api/properties/{id}/heating?days=90` and the MCP tool `get_heating_analysis` return the same data.
 - The alarm rules do not use the outdoor temperature yet.
 - Not verified against the live Open-Meteo: from the development environment it only answered 429 (quota used up for the shared address).
+- **Oversigt** shows the temperature on each property's card: indoor from the linked heat pump (recorded every 15 minutes; the time is shown when the reading is more than an hour old, and *offline* when Sensibo lost the device), and outdoor as the latest finished hour from the weather service, always with its hour, since it is fetched with the syncs.
 
 ## Later: Home Assistant
 

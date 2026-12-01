@@ -179,6 +179,12 @@ public sealed class FakeState
                 case "cold":
                     Sensibo.Temperature = 3.5;
                     return true;
+                case "cooling":
+                    // The heat pump is set to 16 °C on heat, but the house has cooled from 16 to 12 °C in four hours.
+                    Sensibo.Temperature = 12;
+                    Sensibo.FallPerHour = 1;
+                    Sensibo.AcState["targetTemperature"] = 16;
+                    return true;
                 case "offline":
                     Sensibo.Online = false;
                     return true;
@@ -382,7 +388,7 @@ public static class FakeUpstreamsApp
         app.MapGet("/control/telegram", (FakeState state) => state.Locked(() =>
             Results.Json(state.TelegramMessages.Select(m => new { chatId = m.ChatId, text = m.Text }).ToArray())));
 
-        app.MapGet("/", () => "Fake Eloverblik + Telegram + Sensibo. POST /control/scenario/{normal|low|low2|high|missing|partial|outage|token-expired|telegram-down|telegram-up|heating|weather-down|cold|offline|sensibo-down|sensibo-key-rejected}, GET /control/telegram");
+        app.MapGet("/", () => "Fake Eloverblik + Telegram + Sensibo. POST /control/scenario/{normal|low|low2|high|missing|partial|outage|token-expired|telegram-down|telegram-up|heating|weather-down|cold|cooling|offline|sensibo-down|sensibo-key-rejected}, GET /control/telegram");
     }
 
     private static string? Bearer(HttpRequest request)

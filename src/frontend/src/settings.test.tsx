@@ -134,7 +134,7 @@ describe('Settings', () => {
     expect((latitude as HTMLInputElement).value).toBe('55,9321');
     expect((panel.getByLabelText('Længdegrad') as HTMLInputElement).value).toBe('11,6012');
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, { latitude: 55.9321, longitude: 11.6012 }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, { latitude: 55.9321, longitude: 11.6012 }, false));
 
     fireEvent.change(panel.getByLabelText('Længdegrad'), { target: { value: '' } });
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
@@ -143,7 +143,18 @@ describe('Settings', () => {
 
     fireEvent.change(panel.getByLabelText('Breddegrad'), { target: { value: '' } });
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith('sommerhus', 'Sommerhus', null, true, null));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith('sommerhus', 'Sommerhus', null, true, null, false));
+  });
+
+  it('marks a property as a holiday home', async () => {
+    const save = vi.spyOn(api, 'saveProperty').mockResolvedValue(undefined);
+    render(<Settings me={admin} section="ejendom/sommerhus" />);
+
+    const panel = within((await screen.findByRole('heading', { level: 2, name: 'Sommerhus' })).closest('section')!);
+    fireEvent.click(panel.getByRole('switch', { name: 'Fritidsbolig' }));
+    fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, null, true));
   });
 
   it('falls back to Drift for a section that does not exist', async () => {
@@ -237,6 +248,24 @@ describe('Settings', () => {
 
       const offline = within(screen.getByRole('group', { name: 'Varmepumpe offline' }));
       expect((offline.getByLabelText(/Offline i/) as HTMLInputElement).value).toBe('60');
+    });
+
+    it('edits the temperature drop alarm of a property with a heat pump', async () => {
+      vi.mocked(api.rules).mockResolvedValue([
+        ...rules,
+        { id: 'IndoorTemperatureDrop', type: 'IndoorTemperatureDrop', enabled: true, params: { ...params, dropC: 3, dropHours: 6 } },
+      ]);
+      const saveRule = vi.spyOn(api, 'saveRule').mockResolvedValue();
+      render(<Settings me={admin} section="ejendom/hus" />);
+
+      const drop = within(await screen.findByRole('group', { name: 'Temperaturfald' }));
+      expect(drop.getByText(/3 °C på 6 timer/)).toBeTruthy();
+      fireEvent.change(drop.getByLabelText(/Alarm ved fald på/), { target: { value: '2.5' } });
+      fireEvent.change(drop.getByLabelText(/Inden for/), { target: { value: '4' } });
+      fireEvent.click(drop.getByRole('button', { name: 'Gem regel' }));
+      await waitFor(() =>
+        expect(saveRule).toHaveBeenCalledWith('hus', expect.objectContaining({ type: 'IndoorTemperatureDrop', params: expect.objectContaining({ dropC: 2.5, dropHours: 4 }) })),
+      );
     });
 
     it('is not in the menu when the feature is off', async () => {

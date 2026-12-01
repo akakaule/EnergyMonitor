@@ -32,6 +32,24 @@ public class ReportTests
     }
 
     [Fact]
+    public void Summary_DuringAVisit_DoesNotCompareTheLatestDay_AndTheReportSaysTheVisitIsGoingOn()
+    {
+        var days = TestData.History(Today.AddDays(-2), 14, 8);
+        days.Add(TestData.Day(Today.AddDays(-2), 30));
+        var visit = new Visit("sommerhus", Now.AddDays(-2), null);
+
+        var s = PropertySummaryCalculator.Calculate(TestData.Sommerhus(), days, [], new RuleParams(), Now, TestData.Zone, [visit]);
+
+        Assert.True(s.LatestDuringVisit);
+        Assert.Equal(visit, s.CurrentVisit);
+        Assert.Equal(8, s.Baseline);
+        Assert.Null(s.DeviationPercent);
+        var report = ReportComposer.DailyReport(Today, [s], [], Now);
+        Assert.Contains("Under besøg, sammenlignes ikke.", report);
+        Assert.Contains("Sommerhus: Besøg i gang siden 6/11 kl. 09:00.", report);
+    }
+
+    [Fact]
     public void Sum7_IsNullWhenTheWindowHasAHole()
     {
         var days = TestData.History(Today.AddDays(-1), 20, 8);

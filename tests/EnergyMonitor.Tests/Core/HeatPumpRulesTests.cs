@@ -138,6 +138,92 @@ public class HeatPumpRulesTests
         Assert.Empty(Evaluate(Reading(1, lastSeen, online: false, lastSeen), [], Now, enabled: false).Created);
     }
 
+    private static HeatPumpReading Heating(double temperature, DateTimeOffset at, bool? on = true, string? mode = "heat", double? target = 16, string unit = "C") =>
+        Reading(temperature, at) with { On = on, Mode = mode, TargetTemperature = target, TemperatureUnit = unit };
+
+    /// <summary>A house that has cooled 1 °C an hour from <paramref name="from"/> over the last <paramref name="hours"/>, read every 5 minutes.</summary>
+    private static List<(DateTimeOffset, double)> Cooling(double from, int hours, DateTimeOffset now) =>
+        [.. Enumerable.Range(0, (hours * 12) + 1).Select(i => (now.AddMinutes(-5 * ((hours * 12) - i)), from - (i / 12.0)))];
+
+    private static RuleEvaluation EvaluateDrop(HeatPumpReading reading, IReadOnlyList<(DateTimeOffset, double)> recent, IReadOnlyList<AlertEvent> existing, DateTimeOffset now, bool visiting = false) =>
+        HeatPumpRules.EvaluateProperty(TestData.Sommerhus(), Rules(), reading, existing, now, TestData.Zone, recent, visiting);
+
+    [Fact]
+    public void Drop_WhileHeating_RaisesAnAlarm_LongBeforeTheFrostLimit_AndClosesWhenTheHouseIsWarmAgain()
+    {
+        var result = EvaluateDrop(Heating(12, Now), Cooling(16, 4, Now), [], Now);
+
+        var e = Assert.Single(result.Created);
+        Assert.Equal((RuleType.IndoorTemperatureDrop, AlertSeverity.Alarm, AlertState.Open), (e.RuleType, e.Severity, e.State));
+        Assert.Equal((12.0, 16.0, 13.0), (e.Observed, e.Baseline, e.Threshold));
+        Assert.Equal(
+            "Indetemperaturen er faldet fra 16,0 °C kl. 07:00 til 12,0 °C kl. 11:00, selvom varmepumpen står på varme 16,0 °C. Tjek varmepumpen og strømmen i huset.",
+            e.Explanation);
+        Assert.True(RuleEngine.NeedsNotification(e));
+
+        // Still cold after the window has moved on: the event stays open, judged against where it fell from.
+        var events = Apply([], result);
+        var later = Now.AddHours(8);
+        var stillCold = Assert.Single(EvaluateDrop(Heating(11, later), [(later, 11)], events, later).Updated);
+        Assert.Equal((AlertState.Open, 11.0), (stillCold.State, stillCold.Observed));
+
+        events = Apply(events, EvaluateDrop(Heating(11, later), [(later, 11)], events, later));
+        var warm = Assert.Single(EvaluateDrop(Heating(15, later.AddHours(1)), [(later, 11), (later.AddHours(1), 15)], events, later.AddHours(1)).Updated);
+        Assert.Equal(AlertState.Closed, warm.State);
+    }
+
+    [Fact]
+    public void Drop_SmallerThanTheLimit_RaisesNothing()
+    {
+        Assert.Empty(EvaluateDrop(Heating(13.5, Now), Cooling(16, 2, Now), [], Now).Created);
+    }
+
+    [Fact]
+    public void Drop_IsMeasuredOnlyOverTheWindow()
+    {
+        // Warmer than now nine hours ago, level since: no fall within the 6 hours.
+        List<(DateTimeOffset, double)> recent = [(Now.AddHours(-9), 18), (Now.AddHours(-5), 12.5), (Now.AddHours(-1), 12.2)];
+
+        Assert.Empty(EvaluateDrop(Heating(12, Now), recent, [], Now).Created);
+    }
+
+    [Theory]
+    [InlineData(true, "heat", 10.0, "C")] // a lowered target: the house is settling down to it
+    [InlineData(true, "heat", 54.0, "F")] // the same in Fahrenheit (12,2 °C)
+    [InlineData(false, "heat", 16.0, "C")] // turned off
+    [InlineData(true, "cool", 16.0, "C")] // a summer night with the pump cooling
+    public void Drop_ThatIsNotAFailingHeatPump_RaisesNothing(bool on, string mode, double target, string unit)
+    {
+        Assert.Empty(EvaluateDrop(Heating(12, Now, on, mode, target, unit), Cooling(16, 4, Now), [], Now).Created);
+    }
+
+    [Fact]
+    public void Drop_WithoutAKnownTarget_IsJudgedOnTheFallAlone()
+    {
+        var e = Assert.Single(EvaluateDrop(Heating(12, Now, on: null, mode: null, target: null), Cooling(16, 4, Now), [], Now).Created);
+
+        Assert.EndsWith("til 12,0 °C kl. 11:00. Tjek varmepumpen og strømmen i huset.", e.Explanation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Drop_IsJudgedOnTheRecordedSeries_NotOnARoomSensorsReading()
+    {
+        // The pod's own history is level at 16 °C; a Room Sensor elsewhere in the house reads 12 °C.
+        List<(DateTimeOffset, double)> pod = [(Now.AddHours(-3), 16), (Now, 16)];
+
+        Assert.Empty(EvaluateDrop(Heating(12, Now), pod, [], Now).Created);
+    }
+
+    [Fact]
+    public void Drop_IsPausedDuringAVisit_AndAVisitClosesAnOpenOne()
+    {
+        Assert.Empty(EvaluateDrop(Heating(12, Now), Cooling(16, 4, Now), [], Now, visiting: true).Created);
+
+        var events = Apply([], EvaluateDrop(Heating(12, Now), Cooling(16, 4, Now), [], Now));
+        var arrived = Assert.Single(EvaluateDrop(Heating(12, Now.AddMinutes(15)), [], events, Now.AddMinutes(15), visiting: true).Updated);
+        Assert.Equal(AlertState.Closed, arrived.State);
+    }
+
     [Fact]
     public void SensiboFailures_RaiseOneTechnicalAlarm_AndASuccessClosesIt()
     {

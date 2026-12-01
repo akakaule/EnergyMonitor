@@ -30,7 +30,7 @@ public class HeatPumpTests : IAsyncLifetime
     private int PodCalls => _app.Fake.Locked(() => _app.Fake.Sensibo.PodCalls);
 
     private async Task<IReadOnlyList<AlertEvent>> HeatPumpEventsAsync(string propertyId = "sommerhus") =>
-        [.. (await _app.EventsAsync(propertyId)).Where(e => e.RuleType is RuleType.IndoorTooCold or RuleType.HeatPumpOffline or RuleType.SensiboFailure)];
+        [.. (await _app.EventsAsync(propertyId)).Where(e => e.RuleType is RuleType.IndoorTooCold or RuleType.IndoorTemperatureDrop or RuleType.HeatPumpOffline or RuleType.SensiboFailure)];
 
     private async Task<JsonElement> HistoryAsync(int days)
     {
@@ -53,6 +53,23 @@ public class HeatPumpTests : IAsyncLifetime
         Assert.Equal(second.GetProperty("temperature").GetArrayLength(), second.GetProperty("humidity").GetArrayLength());
         var last = second.GetProperty("temperature").EnumerateArray().Last();
         Assert.Equal(10.5, last.GetProperty("value").GetDouble());
+    }
+
+    [Fact]
+    public async Task Overview_ShowsTheLinkedHeatPumpsIndoorTemperature()
+    {
+        await _app.LinkHeatPumpAsync();
+        await _app.CollectHeatPumpAsync();
+        var reading = Assert.Single((await _app.Get<HeatPumpStateService>().GetStatusAsync(default)).Devices);
+
+        using var client = _app.ClientFor(AppFactory.Viewer);
+        var list = await client.GetJsonAsync("/api/properties");
+
+        var indoor = list[1].GetProperty("indoor");
+        Assert.Equal(reading.TemperatureC, indoor.GetProperty("celsius").GetDouble());
+        Assert.Equal(reading.MeasuredAtUtc, indoor.GetProperty("measuredAtUtc").GetDateTimeOffset());
+        Assert.True(indoor.GetProperty("online").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, list[0].GetProperty("indoor").ValueKind); // Hjem has no heat pump
     }
 
     [Fact]
@@ -112,6 +129,34 @@ public class HeatPumpTests : IAsyncLifetime
         var e = Assert.Single(await HeatPumpEventsAsync());
         Assert.Equal((RuleType.IndoorTooCold, AlertSeverity.Alarm, AlertState.Closed), (e.RuleType, e.Severity, e.State));
         Assert.Equal(2, _app.Telegrams.Count);
+    }
+
+    [Fact]
+    public async Task Cooling_WhileTheHeatPumpHeats_SendsADropAlarm_ButNotDuringAVisit()
+    {
+        await _app.LinkHeatPumpAsync();
+        using var viewer = _app.ClientFor(AppFactory.Viewer);
+        await viewer.PutAsJsonAsync("/api/properties/sommerhus/visit", new { present = true });
+        _app.Fake.ApplyScenario("cooling");
+
+        await _app.CollectHeatPumpAsync();
+        Assert.Empty(_app.Telegrams);
+
+        await viewer.PutAsJsonAsync("/api/properties/sommerhus/visit", new { present = false });
+        await _app.CollectHeatPumpAsync(TimeSpan.FromMinutes(15));
+        var message = Assert.Single(_app.Telegrams);
+        Assert.StartsWith("Energy Monitor · Sommerhus\nAlarm: Indetemperaturen er faldet fra 16,", message, StringComparison.Ordinal);
+        Assert.Contains("til 12,0 °C", message, StringComparison.Ordinal);
+        var e = Assert.Single(await HeatPumpEventsAsync());
+        Assert.Equal((RuleType.IndoorTemperatureDrop, AlertSeverity.Alarm, AlertState.Open), (e.RuleType, e.Severity, e.State));
+        Assert.Equal("Alarm", (await viewer.GetJsonAsync("/api/properties")).EnumerateArray().Single(p => p.GetProperty("id").GetString() == "sommerhus").GetProperty("status").GetString());
+
+        _app.Fake.ApplyScenario("normal");
+        _app.Fake.Locked(() => _app.Fake.Sensibo.AcState["targetTemperature"] = 16);
+        _app.Fake.Locked(() => _app.Fake.Sensibo.Temperature = 16);
+        await _app.CollectHeatPumpAsync(TimeSpan.FromMinutes(15));
+        Assert.Equal(AlertState.Closed, Assert.Single(await HeatPumpEventsAsync()).State);
+        Assert.Single(_app.Telegrams);
     }
 
     [Fact]

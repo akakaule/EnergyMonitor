@@ -24,17 +24,21 @@ public static class RuleEngine
         IReadOnlyList<AlertEvent> existing,
         DateOnly evaluateFrom,
         DateTimeOffset now,
-        TimeZoneInfo zone)
+        TimeZoneInfo zone,
+        IReadOnlySet<DateOnly>? visitDays = null)
     {
         var work = new WorkingSet(existing);
         var ordered = days.OrderBy(d => d.LocalDate).ToList();
 
+        // On a visit day consumption follows the people, not the house: such a day is neither judged nor
+        // part of the baseline, as if it had not been measured. Missing data is still missing data.
+        var judged = visitDays is { Count: > 0 } ? ordered.Where(d => !visitDays.Contains(d.LocalDate)).ToList() : ordered;
         foreach (var type in new[] { RuleType.LowConsumption, RuleType.HighConsumption })
         {
             var rule = rules.FirstOrDefault(r => r.Type == type);
             if (rule is { Enabled: true } && property.MonitoringEnabled)
             {
-                EvaluateRelative(property, rule, ordered, evaluateFrom, now, work);
+                EvaluateRelative(property, rule, judged, evaluateFrom, now, work);
             }
         }
 

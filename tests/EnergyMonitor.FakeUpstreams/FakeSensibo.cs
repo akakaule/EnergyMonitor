@@ -21,6 +21,14 @@ public sealed class FakeSensibo
 
     public bool Online { get; set; } = true;
 
+    /// <summary>
+    /// How fast the house has been cooling, °C per hour, for the last <see cref="FallHours"/>: the history then
+    /// rises into the past from <see cref="Temperature"/>, and is level before that.
+    /// </summary>
+    public double FallPerHour { get; set; }
+
+    public const double FallHours = 4;
+
     /// <summary>Every call answers 503.</summary>
     public bool Down { get; set; }
 
@@ -49,6 +57,7 @@ public sealed class FakeSensibo
         Humidity = 62;
         RoomSensorTemperature = null;
         Online = true;
+        FallPerHour = 0;
         Down = false;
         KeyRejected = false;
         AnswersHtml = false;
@@ -279,7 +288,8 @@ public static class FakeSensiboApp
 
             var wobble = Math.Round(Math.Sin(time.ToUnixTimeSeconds() / 3600.0) * 0.3, 1);
             var current = time == last;
-            temperature.Add(new JsonObject { ["time"] = Iso(time), ["value"] = current ? fake.Temperature : Math.Round(fake.Temperature + wobble, 1) });
+            var fallen = fake.FallPerHour * Math.Min((last - time).TotalHours, FakeSensibo.FallHours);
+            temperature.Add(new JsonObject { ["time"] = Iso(time), ["value"] = current ? fake.Temperature : Math.Round(fake.Temperature + fallen + wobble, 1) });
             humidity.Add(new JsonObject { ["time"] = Iso(time), ["value"] = fake.Humidity });
         }
 

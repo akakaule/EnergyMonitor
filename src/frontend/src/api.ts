@@ -43,6 +43,27 @@ export interface PropertySummary {
   /** The property's position in decimal degrees; both or neither. Used to fetch the outdoor temperature. */
   latitude?: number | null;
   longitude?: number | null;
+  /** A holiday home: the overview offers a button to say that someone is there. */
+  isHolidayHome?: boolean;
+  /** The visit going on now; its days are left out of the consumption alarms and the median. */
+  visit?: Visit | null;
+  /** The latest complete day was a visit day, so it is not compared with the median. */
+  latestDuringVisit?: boolean;
+  /** From the linked heat pump, recorded every 15 minutes. */
+  indoor?: Temperature | null;
+  /** The latest finished hour from the weather service, fetched with each sync (twice a day). */
+  outdoor?: Temperature | null;
+}
+
+export interface Visit {
+  startedAtUtc: string;
+}
+
+export interface Temperature {
+  celsius: number;
+  measuredAtUtc: string;
+  humidity?: number | null;
+  online?: boolean;
 }
 
 /** One complete day in the heating analysis. `expectedKWh` is what the fitted line gives for the day's cold. */
@@ -103,10 +124,14 @@ export interface RuleParams {
   sustainedMinutes?: number;
   /** HeatPumpOffline: how long the device may be silent. */
   offlineMinutes?: number;
+  /** IndoorTemperatureDrop: how many degrees below the recent highest counts as a fall. */
+  dropC?: number;
+  /** IndoorTemperatureDrop: the hours the fall is measured over. */
+  dropHours?: number;
 }
 
-/** A property's rules. IndoorTooCold and HeatPumpOffline exist for a property with a linked heat pump. */
-export type RuleType = 'LowConsumption' | 'HighConsumption' | 'MissingData' | 'IndoorTooCold' | 'HeatPumpOffline';
+/** A property's rules. IndoorTooCold, IndoorTemperatureDrop and HeatPumpOffline exist for a property with a linked heat pump. */
+export type RuleType = 'LowConsumption' | 'HighConsumption' | 'MissingData' | 'IndoorTooCold' | 'IndoorTemperatureDrop' | 'HeatPumpOffline';
 
 export interface Rule {
   id: string;
@@ -351,8 +376,9 @@ export const api = {
   meteringPoints: () => request<MeteringPoint[]>('GET', '/api/admin/metering-points'),
   createProperty: (name: string, meteringPointId: string | null) =>
     request<{ id: string }>('POST', '/api/admin/properties', { name, meteringPointId, monitoringEnabled: true }),
-  saveProperty: (id: string, name: string, meteringPointId: string | null, monitoringEnabled: boolean, position: { latitude: number; longitude: number } | null) =>
-    request<void>('PUT', `/api/admin/properties/${id}`, { name, meteringPointId, monitoringEnabled, latitude: position?.latitude ?? null, longitude: position?.longitude ?? null }),
+  saveProperty: (id: string, name: string, meteringPointId: string | null, monitoringEnabled: boolean, position: { latitude: number; longitude: number } | null, isHolidayHome: boolean) =>
+    request<void>('PUT', `/api/admin/properties/${id}`, { name, meteringPointId, monitoringEnabled, latitude: position?.latitude ?? null, longitude: position?.longitude ?? null, isHolidayHome }),
+  setVisit: (id: string, present: boolean) => request<{ visit: Visit | null }>('PUT', `/api/properties/${id}/visit`, { present }),
   heating: (id: string, days: number) => request<HeatingView>('GET', `/api/properties/${id}/heating?days=${days}`),
   deleteData: (id: string) => request<void>('DELETE', `/api/admin/properties/${id}/data`),
 };

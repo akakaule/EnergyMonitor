@@ -1,7 +1,8 @@
-import { api, type Health, type PropertySummary } from './api';
+import { useState } from 'react';
+import { api, errorText, type Health, type PropertySummary, type Temperature } from './api';
 import { BarChart } from './BarChart';
 import { AlertList, ErrorNote, StatusBadge, useLoad } from './common';
-import { addDays, age, dateTime, dayRange, kWh, longDate, percent, shortDate } from './format';
+import { addDays, age, celsius, dateTime, dayRange, kWh, longDate, measuredAt, percent, shortDate } from './format';
 import { approxKr } from './Pricing';
 import { PriceCards } from './Prices';
 
@@ -13,6 +14,7 @@ function Approx({ id, from, to }: { id: string; from: string; to: string }) {
 
 function Deviation({ p }: { p: PropertySummary }) {
   if (!p.latestComplete) return null;
+  if (p.latestDuringVisit) return <p className="card-compare muted">Døgnet var under et besøg og sammenlignes ikke</p>;
   if (!p.hasBaseline || p.baseline === null || p.deviationPercent === null) {
     return <p className="card-compare muted">Utilstrækkelig historik til sammenligning</p>;
   }
@@ -25,16 +27,82 @@ function Deviation({ p }: { p: PropertySummary }) {
   );
 }
 
-export function PropertyCard({ p, pricing = false }: { p: PropertySummary; pricing?: boolean }) {
+/** An indoor reading older than this is shown with its time, as after a Sensibo outage. */
+const INDOOR_FRESH_MS = 60 * 60 * 1000;
+
+function Reading({ label, t, alwaysWhen }: { label: string; t: Temperature; alwaysWhen: boolean }) {
+  // The moment the card was drawn; the overview is fetched again whenever it is opened.
+  const [drawnAt] = useState(() => Date.now());
+  const old = drawnAt - new Date(t.measuredAtUtc).getTime() > INDOOR_FRESH_MS;
+  const note = t.online === false ? 'offline' : alwaysWhen || old ? measuredAt(t.measuredAtUtc) : null;
+  return (
+    <span className="temp">
+      {label} <strong>{celsius(t.celsius)}</strong>
+      {note && <span className="temp-when"> · {note}</span>}
+    </span>
+  );
+}
+
+/** Indoor from the linked heat pump, outdoor from the weather service; whichever the property has. */
+function Temperatures({ p }: { p: PropertySummary }) {
+  if (!p.indoor && !p.outdoor) return null;
+  return (
+    <p className="card-temps">
+      {p.indoor && <Reading label="Inde" t={p.indoor} alwaysWhen={false} />}
+      {/* Outdoor is fetched with the syncs, so its hour is always shown. */}
+      {p.outdoor && <Reading label="Ude" t={p.outdoor} alwaysWhen />}
+    </p>
+  );
+}
+
+/** "Vi er i Sommerhus" and back. While a visit lasts, its days are not judged by the consumption alarms. */
+function VisitControl({ p, onChanged }: { p: PropertySummary; onChanged?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const set = async (present: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setVisit(p.id, present);
+      onChanged?.();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card-visit">
+      {p.visit ? (
+        <>
+          <p className="note note-info">
+            I er i {p.name} siden {dateTime(p.visit.startedAtUtc)}. Forbrugsalarmerne og alarmen for temperaturfald er sat på pause, og døgnene indgår ikke i medianen.
+          </p>
+          <button type="button" className="button button-secondary" disabled={busy} onClick={() => set(false)}>Vi er taget hjem</button>
+        </>
+      ) : (
+        <button type="button" className="button button-secondary" disabled={busy} onClick={() => set(true)}>Vi er i {p.name}</button>
+      )}
+      {error && <p className="note note-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+export function PropertyCard({ p, pricing = false, onChanged }: { p: PropertySummary; pricing?: boolean; onChanged?: () => void }) {
   const latest = p.latestComplete?.date;
   const cost = (days: number) =>
     pricing && latest ? <dd className="tile-cost"><Approx id={p.id} from={addDays(latest, -(days - 1))} to={latest} /></dd> : null;
+  // The whole card is the link (its ::before covers the card), and the visit button sits above it.
   return (
-    <a className="card card-link" href={`#/ejendom/${p.id}`} aria-label={`${p.name}: ${p.statusLabel}. Åbn detaljer`}>
+    <article className="card card-link">
       <div className="card-head">
-        <h2>{p.name}</h2>
+        <h2>
+          <a className="card-target" href={`#/ejendom/${p.id}`} aria-label={`${p.name}: ${p.statusLabel}. Åbn detaljer`}>{p.name}</a>
+        </h2>
         <StatusBadge status={p.status} label={p.statusLabel} />
       </div>
+      <Temperatures p={p} />
 
       {p.latestComplete ? (
         <>
@@ -89,12 +157,14 @@ export function PropertyCard({ p, pricing = false }: { p: PropertySummary; prici
         <p className="note note-warn">Nyeste komplette måling er {age(p.dataAgeHours)}.</p>
       )}
 
+      {p.isHolidayHome && <VisitControl p={p} onChanged={onChanged} />}
+
       <p className="card-foot">
         Synkroniseret {dateTime(p.lastSuccessfulSyncUtc)}
         {p.latestComplete ? ` · nyeste komplette måling ${age(p.dataAgeHours)}` : ''}
         {!p.monitoringEnabled ? ' · overvågning på pause' : ''}
       </p>
-    </a>
+    </article>
   );
 }
 
@@ -130,7 +200,7 @@ export function Overview() {
       {properties.loading && !properties.data && <p className="muted">Henter…</p>}
 
       <div className="cards">
-        {properties.data?.map((p) => <PropertyCard key={p.id} p={p} pricing={features.data?.pricing ?? false} />)}
+        {properties.data?.map((p) => <PropertyCard key={p.id} p={p} pricing={features.data?.pricing ?? false} onChanged={properties.reload} />)}
       </div>
       {properties.data?.length === 0 && (
         <p className="note note-info">Der er ikke oprettet nogen ejendomme endnu. Opret dem under Indstillinger.</p>

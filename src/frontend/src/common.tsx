@@ -109,6 +109,15 @@ function AlertBasis({ alert: a }: { alert: Alert }) {
       </p>
     );
   }
+  if (a.ruleType === 'IndoorTemperatureDrop') {
+    if (a.observed === null) return null;
+    return (
+      <p className="alert-basis">
+        Målt {celsius(a.observed)}
+        {a.baseline !== null ? ` · faldet fra ${celsius(a.baseline)}` : ''}
+      </p>
+    );
+  }
   if (a.ruleType === 'HeatPumpOffline' || a.ruleType === 'SensiboFailure') return null;
   if (a.observed === null || a.baseline === null) return null;
   return (

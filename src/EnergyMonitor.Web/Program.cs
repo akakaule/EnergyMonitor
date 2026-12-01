@@ -75,6 +75,7 @@ builder.Services.AddSingleton<IAlertStore, AlertStore>();
 builder.Services.AddSingleton<ISyncRunStore, SyncRunStore>();
 builder.Services.AddSingleton<IStateStore, StateStore>();
 builder.Services.AddSingleton<IOutboxStore, OutboxStore>();
+builder.Services.AddSingleton<VisitStore>();
 
 builder.Services.AddHttpClient(EloverblikClient.HttpClientName, (services, client) =>
 {

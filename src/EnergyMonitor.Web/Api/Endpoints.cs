@@ -8,7 +8,10 @@ using EnergyMonitor.Core.Reports;
 using EnergyMonitor.Core.Time;
 using EnergyMonitor.Web.Auth;
 using EnergyMonitor.Web.Eloverblik;
+using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Jobs;
+using EnergyMonitor.Web.Storage;
+using Microsoft.Extensions.Options;
 
 namespace EnergyMonitor.Web.Api;
 
@@ -38,7 +41,24 @@ public sealed record PropertyDto(
     int OpenAlerts,
     IReadOnlyList<DayValueDto> Sparkline,
     double? Latitude,
-    double? Longitude);
+    double? Longitude,
+    bool IsHolidayHome,
+    VisitDto? Visit,
+    bool LatestDuringVisit,
+    TemperatureDto? Indoor,
+    TemperatureDto? Outdoor);
+
+/// <summary>The visit going on now.</summary>
+public sealed record VisitDto(DateTimeOffset StartedAtUtc);
+
+/// <summary>
+/// A temperature and when it was measured. Indoor comes from the linked heat pump (every 15 minutes) and
+/// may be offline; outdoor is the latest finished hour from the weather service, fetched with each sync.
+/// </summary>
+public sealed record TemperatureDto(double Celsius, DateTimeOffset MeasuredAtUtc, double? Humidity = null, bool Online = true);
+
+/// <summary>Someone is at the property (true) or has left it (false).</summary>
+public sealed record VisitUpdate(bool Present);
 
 public sealed record AlertDto(
     string Id,
@@ -62,8 +82,9 @@ public sealed record RuleDto(string Id, string Type, bool Enabled, RuleParams Pa
 
 public sealed record RuleUpdate(bool Enabled, RuleParams Params);
 
-/// <summary>The position is both coordinates or neither; neither removes it.</summary>
-public sealed record PropertyUpdate(string Name, string? MeteringPointId, bool MonitoringEnabled, double? Latitude = null, double? Longitude = null);
+/// <summary>The position is both coordinates or neither; neither removes it.
+/// <see cref="IsHolidayHome"/> is optional: a client that does not send it leaves it as it is.</summary>
+public sealed record PropertyUpdate(string Name, string? MeteringPointId, bool MonitoringEnabled, double? Latitude = null, double? Longitude = null, bool? IsHolidayHome = null);
 
 /// <summary><see cref="TomorrowPricesEnabled"/> is optional: a client that does not send it leaves it on.</summary>
 public sealed record NotificationSettingsDto(bool DailyReportEnabled, IReadOnlyList<string> Recipients, bool? TomorrowPricesEnabled = null);
@@ -71,6 +92,7 @@ public sealed record NotificationSettingsDto(bool DailyReportEnabled, IReadOnlyL
 public static partial class Endpoints
 {
     private const int MaxDayRange = 400;
+    private const int OutdoorMaxAgeHours = 24;
     private const int MaxHourRange = 31;
 
     public static void MapApi(this WebApplication app)
@@ -84,17 +106,59 @@ public static partial class Endpoints
             return Results.Ok(new { name = principal.Identity?.Name ?? user.Id, role = user.Role });
         });
 
-        api.MapGet("/properties", async (IPropertyStore properties, SummaryService summaries, CancellationToken ct) =>
+        api.MapGet("/properties", async (
+            IPropertyStore properties, SummaryService summaries, HeatPumpStateService heatPumps, IOptionsMonitor<SensiboOptions> sensibo,
+            EnergyMonitor.Web.Weather.WeatherStore weather, TimeProvider time, CancellationToken ct) =>
         {
             var lastSync = (await summaries.LastSuccessfulSyncAsync(ct))?.FinishedAtUtc;
+            var readings = sensibo.CurrentValue.Enabled ? await heatPumps.LinkedReadingsAsync(ct) : new Dictionary<string, HeatPumpReading>();
+            var now = time.GetUtcNow();
             var list = new List<PropertyDto>();
             foreach (var property in await properties.ListAsync(ct))
             {
                 var (summary, days) = await summaries.GetAsync(property, ct);
-                list.Add(ToDto(summary, days, lastSync));
+                var indoor = readings.GetValueOrDefault(property.Id) is { TemperatureC: { } c, MeasuredAtUtc: { } at } r
+                    ? new TemperatureDto(c, at, r.Humidity, r.Online)
+                    : null;
+
+                // Weather is fetched with the syncs, twice a day, so the latest hour can be most of a day old.
+                TemperatureDto? outdoor = null;
+                if (property.Latitude is not null
+                    && (await weather.GetAsync(property.Id, now.AddHours(-OutdoorMaxAgeHours), now, ct)) is { Count: > 0 } hours)
+                {
+                    var latest = hours.MaxBy(h => h.Key);
+                    outdoor = new TemperatureDto(latest.Value, latest.Key);
+                }
+
+                list.Add(ToDto(summary, days, lastSync, indoor, outdoor));
             }
 
             return Results.Ok(list);
+        });
+
+        // Any signed-in household member may say they are there: it is not configuration.
+        api.MapPut("/properties/{id}/visit", async (string id, VisitUpdate update, IPropertyStore properties, VisitStore visits, TimeProvider time, CancellationToken ct) =>
+        {
+            if (await properties.GetAsync(id, ct) is null)
+            {
+                return Results.NotFound();
+            }
+
+            var now = time.GetUtcNow();
+            var open = (await visits.ListAsync(id, ct)).LastOrDefault(v => v.IsOpen);
+            if (update.Present && open is null)
+            {
+                open = new Visit(id, now, null);
+                await visits.UpsertAsync(open, ct);
+            }
+            else if (!update.Present && open is not null)
+            {
+                await visits.EndAsync(id, now, ct);
+                open = null;
+            }
+
+            // Pressing twice changes nothing: the visit that is open stays the one that started first.
+            return Results.Ok(new { visit = open is null ? null : new VisitDto(open.StartedAtUtc) });
         });
 
         api.MapGet("/properties/{id}/consumption", async (
@@ -221,7 +285,8 @@ public static partial class Endpoints
             if (p is null || p.ThresholdPercent is < 0 or > 1000 || p.MinBaselineKWh is < 0 or > 1000
                 || p.BaselineDays is < 1 or > 60 || p.MinBaselineDays < 1 || p.MinBaselineDays > p.BaselineDays
                 || p.EscalateAfterDays is < 1 or > 30 || p.MissingHours is < 24 or > 720 || p.ConsecutiveFailures is < 1 or > 20
-                || p.MinTemperatureC is < -20 or > 30 || p.SustainedMinutes is < 0 or > 1440 || p.OfflineMinutes is < 15 or > 1440)
+                || p.MinTemperatureC is < -20 or > 30 || p.SustainedMinutes is < 0 or > 1440 || p.OfflineMinutes is < 15 or > 1440
+                || p.DropC is < 1 or > 20 || p.DropHours is < 1 or > 24)
             {
                 return Results.BadRequest(new { error = "invalid_params" });
             }
@@ -356,6 +421,7 @@ public static partial class Endpoints
                 {
                     Latitude = update.Latitude,
                     Longitude = update.Longitude,
+                    IsHolidayHome = update.IsHolidayHome ?? false,
                 }, ct);
             return Results.Created($"/api/properties/{id}", new { id });
         });
@@ -363,7 +429,7 @@ public static partial class Endpoints
         admin.MapPut("/properties/{id}", async (
             string id, PropertyUpdate update,
             IPropertyStore properties, IConsumptionStore consumption, IAlertStore alerts, IStateStore state, EnergyMonitor.Web.Pricing.PricingStore pricing,
-            EnergyMonitor.Web.Weather.WeatherStore weather, CancellationToken ct) =>
+            EnergyMonitor.Web.Weather.WeatherStore weather, VisitStore visits, TimeProvider time, CancellationToken ct) =>
         {
             if (await properties.GetAsync(id, ct) is not { } property)
             {
@@ -390,11 +456,18 @@ public static partial class Endpoints
                 await weather.DeleteAsync(id, ct);
             }
 
+            var holidayHome = update.IsHolidayHome ?? property.IsHolidayHome;
+            if (!holidayHome)
+            {
+                // Without the button nobody could end a visit, and it would keep the alarms quiet for good.
+                await visits.EndAsync(id, time.GetUtcNow(), ct);
+            }
+
             await properties.UpsertAsync(
                 property with
                 {
                     Name = update.Name.Trim(), MeteringPointId = meteringPoint, MonitoringEnabled = update.MonitoringEnabled,
-                    Latitude = update.Latitude, Longitude = update.Longitude,
+                    Latitude = update.Latitude, Longitude = update.Longitude, IsHolidayHome = holidayHome,
                 }, ct);
             return Results.NoContent();
         });
@@ -414,7 +487,7 @@ public static partial class Endpoints
 
         admin.MapGet("/export", async (
             IPropertyStore properties, IConsumptionStore consumption, IAlertStore alerts, SummaryService summaries,
-            NotificationSettingsService settings, TimeProvider time, EnergyMonitor.Web.Pricing.PricingStore pricing, CancellationToken ct) =>
+            NotificationSettingsService settings, TimeProvider time, EnergyMonitor.Web.Pricing.PricingStore pricing, VisitStore visits, CancellationToken ct) =>
         {
             var exported = new List<object>();
             foreach (var property in await properties.ListAsync(ct))
@@ -428,6 +501,7 @@ public static partial class Endpoints
                     priceSources = await pricing.GetSourcesAsync(property.Id, ct),
                     rules = await summaries.GetRulesAsync(property.Id, ct),
                     events = await alerts.GetEventsAsync(property.Id, ct),
+                    visits = await visits.ListAsync(property.Id, ct),
                     days = await consumption.GetDailyAsync(property.Id, DateOnly.MinValue, DateOnly.MaxValue.AddDays(-1), ct),
                     intervals = await consumption.GetIntervalsAsync(
                         property.Id, EloverblikMeasurementSource.Id, time.GetUtcNow().AddYears(-6), time.GetUtcNow().AddDays(1), ct),
@@ -473,7 +547,7 @@ public static partial class Endpoints
     private static DayValueDto ToDto(DailyConsumption d) =>
         new(d.LocalDate, d.KWh, d.Quality.ToString(), d.ExpectedIntervals, d.ReceivedIntervals);
 
-    private static PropertyDto ToDto(PropertySummary s, IReadOnlyList<DailyConsumption> days, DateTimeOffset? lastSync) => new(
+    private static PropertyDto ToDto(PropertySummary s, IReadOnlyList<DailyConsumption> days, DateTimeOffset? lastSync, TemperatureDto? indoor, TemperatureDto? outdoor) => new(
         s.Property.Id,
         s.Property.Name,
         s.Property.MonitoringEnabled,
@@ -495,7 +569,12 @@ public static partial class Endpoints
         s.OpenEvents.Count,
         [.. days.Where(d => d.IsComplete).OrderByDescending(d => d.LocalDate).Take(14).Reverse().Select(ToDto)],
         s.Property.Latitude,
-        s.Property.Longitude);
+        s.Property.Longitude,
+        s.Property.IsHolidayHome,
+        s.CurrentVisit is { } visit ? new VisitDto(visit.StartedAtUtc) : null,
+        s.LatestDuringVisit,
+        indoor,
+        outdoor);
 
     private static AlertDto ToDto(AlertEvent e, string propertyName) => new(
         e.Id, e.PropertyId, propertyName, e.RuleType.ToString(), e.Severity.ToString(), e.State.ToString(),

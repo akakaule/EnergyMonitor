@@ -48,7 +48,11 @@ public static class ReportComposer
 
             var low = s.OpenEvents.Any(e => e.RuleType == RuleType.LowConsumption);
             var high = s.OpenEvents.Any(e => e.RuleType == RuleType.HighConsumption);
-            if (s.Baseline is { } baseline)
+            if (s.LatestDuringVisit)
+            {
+                sb.Append("Under besøg, sammenlignes ikke. ");
+            }
+            else if (s.Baseline is { } baseline)
             {
                 sb.Append(low ? "Lavere end normalt" : high ? "Højere end normalt" : "Median")
                     .Append(low || high ? $" (median {Da.KWh(baseline)}). " : $" {Da.KWh(baseline)}. ");
@@ -64,6 +68,17 @@ public static class ReportComposer
             }
 
             sb.Append(StatusLabel(s.Status)).AppendLine(".");
+        }
+
+        // Every day, so a visit nobody ended does not keep the alarms quiet unnoticed.
+        foreach (var s in summaries)
+        {
+            if (s.CurrentVisit is { } visit)
+            {
+                sb.Append(s.Property.Name).Append(": Besøg i gang siden ")
+                    .Append(HeatPumpRules.LastSeen(visit.StartedAtUtc, LocalDay.Zone(s.Property.TimeZone)))
+                    .AppendLine(". Forbrugsalarmerne og alarmen for temperaturfald er sat på pause, indtil I trykker \"Vi er taget hjem\".");
+            }
         }
 
         foreach (var s in summaries)

@@ -225,11 +225,15 @@ const RULES: Record<Rule['type'], { title: string; about: string }> = {
     title: 'For koldt inde',
     about: 'Når varmepumpen måler under grænsen inde. Først Observer, derefter Alarm, hvis det varer ved; lukkes, når det er 1 °C over grænsen. Som udgangspunkt en frostalarm under 5 °C med Alarm efter 120 min.',
   },
+  IndoorTemperatureDrop: {
+    title: 'Temperaturfald',
+    about: 'Når temperaturen inde falder hurtigt, selvom varmepumpen står på varme: den holder ikke huset varmt, længe før frostgrænsen nås. Et fald ned mod en sænket måltemperatur, eller med varmepumpen slukket eller på køl, giver ingen alarm, og reglen er på pause under et besøg. Som udgangspunkt 3 °C på 6 timer.',
+  },
   HeatPumpOffline: { title: 'Varmepumpe offline', about: 'Når varmepumpen ikke har meldt sig hos Sensibo. Som udgangspunkt efter 60 min.' },
 };
 
 // Starting values for rules a server without heat-pump support has not sent parameters for.
-const HEAT_PUMP_DEFAULTS = { minTemperatureC: 5, sustainedMinutes: 120, offlineMinutes: 60 };
+const HEAT_PUMP_DEFAULTS = { minTemperatureC: 5, sustainedMinutes: 120, offlineMinutes: 60, dropC: 3, dropHours: 6 };
 
 function RuleFields({ type, params, set }: { type: Rule['type']; params: Rule['params']; set: (patch: Partial<Rule['params']>) => void }) {
   const numeric = (value: string) => (value === '' ? 0 : Number(value));
@@ -241,6 +245,13 @@ function RuleFields({ type, params, set }: { type: Rule['type']; params: Rule['p
         <>
           <NumberField label="Alarm under" unit="°C" min={-10} max={25} step="0.5" value={params.minTemperatureC ?? HEAT_PUMP_DEFAULTS.minTemperatureC} onChange={(e) => set({ minTemperatureC: numeric(e.target.value) })} />
           <NumberField label="Alarm efter" unit="min under grænsen" min={0} max={1440} value={params.sustainedMinutes ?? HEAT_PUMP_DEFAULTS.sustainedMinutes} onChange={(e) => set({ sustainedMinutes: numeric(e.target.value) })} />
+        </>
+      );
+    case 'IndoorTemperatureDrop':
+      return (
+        <>
+          <NumberField label="Alarm ved fald på" unit="°C" min={1} max={20} step="0.5" value={params.dropC ?? HEAT_PUMP_DEFAULTS.dropC} onChange={(e) => set({ dropC: numeric(e.target.value) })} />
+          <NumberField label="Inden for" unit="timer" min={1} max={24} value={params.dropHours ?? HEAT_PUMP_DEFAULTS.dropHours} onChange={(e) => set({ dropHours: numeric(e.target.value) })} />
         </>
       );
     case 'HeatPumpOffline':
@@ -312,6 +323,7 @@ function PropertySettings({ property, points, pricing, rulesVersion, hidden, onS
   const rules = useLoad(() => api.rules(property.id), `rules|${property.id}|${rulesVersion}`);
   const [name, setName] = useState(property.name);
   const [monitoring, setMonitoring] = useState(property.monitoringEnabled);
+  const [holidayHome, setHolidayHome] = useState(property.isHolidayHome ?? false);
   const [point, setPoint] = useState('');
   const [latitude, setLatitude] = useState(coordinate(property.latitude));
   const [longitude, setLongitude] = useState(coordinate(property.longitude));
@@ -377,13 +389,20 @@ function PropertySettings({ property, points, pricing, rulesVersion, hidden, onS
           <Switch checked={monitoring} onChange={setMonitoring}>Overvågning aktiv</Switch>
           <p className="hint">Slå fra for at sætte overvågningen på pause.</p>
         </div>
+        <div className="switch-row">
+          <Switch checked={holidayHome} onChange={setHolidayHome}>Fritidsbolig</Switch>
+          <p className="hint">
+            Viser knappen “Vi er i {property.name}” på oversigten. Døgn med besøg indgår ikke i forbrugsalarmerne og medianen.
+            Slås det fra, afsluttes et igangværende besøg.
+          </p>
+        </div>
         <div className="actions">
           <button
             type="button"
             className="button"
             disabled={busy}
             onClick={async () => {
-              if (await run(() => api.saveProperty(property.id, name, point || null, monitoring, parsePosition(latitude, longitude)), 'Gemt.')) {
+              if (await run(() => api.saveProperty(property.id, name, point || null, monitoring, parsePosition(latitude, longitude), holidayHome), 'Gemt.')) {
                 setPoint('');
                 onSaved();
               }
@@ -574,7 +593,7 @@ function HeatPumpLinks({ devices, properties, onSaved }: { devices: HeatPumpDevi
     <div className="card">
       <h3>Ejendomme</h3>
       <p className="hint">
-        En varmepumpe, der hører til en ejendom, vises på ejendommens side, og ejendommen får alarmerne For koldt inde og Varmepumpe offline.
+        En varmepumpe, der hører til en ejendom, vises på ejendommens side, og ejendommen får alarmerne For koldt inde, Temperaturfald og Varmepumpe offline.
       </p>
       {devices.length === 0 ? (
         <p className="empty">Ingen varmepumper fundet endnu.</p>

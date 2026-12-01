@@ -78,6 +78,12 @@ public sealed class WeatherTests
         var view = await viewer.GetJsonAsync("/api/properties/sommerhus/heating");
 
         Assert.Equal("Ok", view.GetProperty("status").GetString());
+
+        // The overview shows the latest finished hour, with its time.
+        var stored = await app.Get<WeatherStore>().GetAsync("sommerhus", app.Time.GetUtcNow().AddDays(-1), app.Time.GetUtcNow(), default);
+        var outdoor = (await viewer.GetJsonAsync("/api/properties"))[1].GetProperty("outdoor");
+        Assert.Equal(stored.Keys.Max(), outdoor.GetProperty("measuredAtUtc").GetDateTimeOffset());
+        Assert.Equal(stored[stored.Keys.Max()], outdoor.GetProperty("celsius").GetDouble());
         Assert.False(view.GetProperty("usesIndoor").GetBoolean());
         Assert.Equal(17, view.GetProperty("baseTemperatureC").GetDouble());
         Assert.Equal(90, view.GetProperty("periodDays").GetInt32());

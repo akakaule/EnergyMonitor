@@ -21,13 +21,17 @@ public static class HeatPumpRules
     /// was unlinked or is gone) or with a rule disabled, that rule's open event is closed, so the house never stays
     /// in alarm about something nobody watches any more.
     /// </summary>
+    /// <param name="recent">The recorded indoor temperatures of at least the last <see cref="RuleParams.DropHours"/>, for the drop rule.</param>
+    /// <param name="visiting">A visit is going on: someone is in the house, so a fall (aired out, a door left open) is not judged.</param>
     public static RuleEvaluation EvaluateProperty(
         Property property,
         IReadOnlyList<AlertRule> rules,
         HeatPumpReading? reading,
         IReadOnlyList<AlertEvent> existing,
         DateTimeOffset now,
-        TimeZoneInfo zone)
+        TimeZoneInfo zone,
+        IReadOnlyList<(DateTimeOffset Time, double C)>? recent = null,
+        bool visiting = false)
     {
         var work = new RuleEngine.WorkingSet(existing);
         var today = LocalDay.Of(now, zone);
@@ -50,6 +54,11 @@ public static class HeatPumpRules
             && reading.Online && reading.TemperatureC is { } temperature)
         {
             EvaluateCold(property, cold, temperature, reading.MeasuredAtUtc ?? now, today, now, zone, work);
+        }
+
+        if (rules.FirstOrDefault(r => r.Type == RuleType.IndoorTemperatureDrop) is { Enabled: true } drop && reading.Online)
+        {
+            EvaluateDrop(property, drop, reading, recent ?? [], visiting, today, now, zone, work);
         }
 
         if (rules.FirstOrDefault(r => r.Type == RuleType.HeatPumpOffline) is { Enabled: true } offline)
@@ -112,6 +121,95 @@ public static class HeatPumpRules
 
         return text + " Tjek varmepumpen og strømmen i huset.";
     }
+
+    /// <summary>
+    /// A fall of <see cref="RuleParams.DropC"/> from the highest temperature of the last <see cref="RuleParams.DropHours"/>,
+    /// while the heat pump is heating and the house is below its target: the pump is not keeping the house warm,
+    /// long before the frost limit is reached. A fall towards a lowered target, or with the pump off or cooling
+    /// (a summer night), is not judged. Closed when the house is back within <see cref="HysteresisC"/> of where it
+    /// fell from (or of the target, if that is lower), when the pump stops heating, or when a visit starts.
+    /// The fall is judged on the recorded series alone, current value included: with a Room Sensor the latest
+    /// reading is the sensor's, the history the pod's own, and comparing the two would be a false fall.
+    /// </summary>
+    private static void EvaluateDrop(
+        Property property, AlertRule rule, HeatPumpReading reading, IReadOnlyList<(DateTimeOffset Time, double C)> recent,
+        bool visiting, DateOnly today, DateTimeOffset now, TimeZoneInfo zone, RuleEngine.WorkingSet work)
+    {
+        var p = rule.Params;
+        var open = Open(work, property.Id, RuleType.IndoorTemperatureDrop);
+        var heating = reading.On is not false && reading.Mode is null or "heat" or "auto";
+
+        if (!heating || visiting)
+        {
+            if (open is not null)
+            {
+                work.Update(open with { State = AlertState.Closed, ClosedAtUtc = now });
+            }
+
+            return;
+        }
+
+        if (recent.Count == 0)
+        {
+            return;
+        }
+
+        var (measuredAt, current) = recent.MaxBy(r => r.Time);
+        var target = TargetC(reading);
+
+        if (open is not null)
+        {
+            var from = open.Baseline ?? current;
+            if (current >= Math.Min(from, target ?? from) - HysteresisC)
+            {
+                work.Update(open with { State = AlertState.Closed, ClosedAtUtc = now, Observed = current });
+                return;
+            }
+
+            work.Update(open with
+            {
+                LastLocalDate = today,
+                Observed = current,
+                Explanation = ExplainDrop(from, null, current, measuredAt, reading, zone),
+            });
+            return;
+        }
+
+        var peak = recent.Where(r => r.Time >= measuredAt.AddHours(-p.DropHours)).MaxBy(r => r.C);
+        if (peak.C - current < p.DropC || (target is { } t && current >= t - HysteresisC))
+        {
+            return;
+        }
+
+        work.Create(new AlertEvent(
+            property.Id, rule.Id, rule.Type, today, today, AlertSeverity.Alarm, AlertState.Open, current, peak.C, peak.C - p.DropC,
+            ExplainDrop(peak.C, peak.Time, current, measuredAt, reading, zone), p, now,
+            Sequence: NextSequence(work, property.Id, rule.Type, today)));
+    }
+
+    private static string ExplainDrop(double from, DateTimeOffset? fromTime, double current, DateTimeOffset measuredAt, HeatPumpReading reading, TimeZoneInfo zone)
+    {
+        string At(DateTimeOffset utc) => $"kl. {Da.Time(TimeZoneInfo.ConvertTime(utc, zone))}";
+        var text = $"Indetemperaturen er faldet fra {Da.Celsius(from)}{(fromTime is { } f ? " " + At(f) : "")} til {Da.Celsius(current)} {At(measuredAt)}";
+        if (reading.On == true)
+        {
+            text += $", selvom varmepumpen står på {Da.HeatPumpMode(reading.Mode)}";
+            if (TargetC(reading) is { } target)
+            {
+                text += $" {Da.Celsius(target)}";
+            }
+        }
+
+        return text + ". Tjek varmepumpen og strømmen i huset.";
+    }
+
+    /// <summary>The heat pump's target in °C, whatever unit it is set in.</summary>
+    private static double? TargetC(HeatPumpReading reading) => reading.TargetTemperature switch
+    {
+        null => null,
+        { } f when reading.TemperatureUnit == "F" => (f - 32) * 5 / 9,
+        { } c => c,
+    };
 
     private static void EvaluateOffline(
         Property property, AlertRule rule, HeatPumpReading reading, DateOnly today, DateTimeOffset now, TimeZoneInfo zone, RuleEngine.WorkingSet work)

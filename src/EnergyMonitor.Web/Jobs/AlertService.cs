@@ -56,6 +56,7 @@ public sealed class SummaryService(
     ISyncRunStore runs,
     HeatPumpStateService heatPumps,
     IOptionsMonitor<SensiboOptions> sensibo,
+    VisitStore visits,
     TimeProvider time)
 {
     public const int HistoryDays = 60;
@@ -79,7 +80,8 @@ public sealed class SummaryService(
         var events = await alerts.GetEventsAsync(property.Id, ct);
         var rules = await GetRulesAsync(property.Id, ct);
         var baselineParams = rules.First(r => r.Type == RuleType.LowConsumption).Params;
-        return (PropertySummaryCalculator.Calculate(property, days, events, baselineParams, now, zone), days);
+        var stays = await visits.ListAsync(property.Id, ct);
+        return (PropertySummaryCalculator.Calculate(property, days, events, baselineParams, now, zone, stays), days);
     }
 
     public async Task<IReadOnlyList<PropertySummary>> GetAllAsync(CancellationToken ct)
@@ -110,6 +112,8 @@ public sealed partial class AlertService(
     SummaryService summaries,
     EloverblikTokenStatus token,
     HeatPumpStateService heatPumps,
+    HeatPumpStore heatPumpHistory,
+    VisitStore visits,
     TimeProvider time,
     IOptions<SyncOptions> syncOptions,
     IOptions<ScheduleOptions> schedule,
@@ -128,8 +132,9 @@ public sealed partial class AlertService(
 
             // Only the days a sync can still change are analysed, so the first 90-day import cannot
             // raise alarms about weeks-old consumption.
+            var visitDays = Visits.Days(await visits.ListAsync(property.Id, ct), now, zone);
             var result = RuleEngine.EvaluateProperty(
-                property, rules, days, existing, today.AddDays(-syncOptions.Value.RefetchDays), now, zone);
+                property, rules, days, existing, today.AddDays(-syncOptions.Value.RefetchDays), now, zone, visitDays);
             await ApplyAsync(property.Id, property.Name, result, ct);
         }
 
@@ -157,7 +162,17 @@ public sealed partial class AlertService(
                 var reading = status.Devices.FirstOrDefault(d => d.DeviceId == deviceId);
                 var rules = await summaries.GetRulesAsync(property.Id, ct);
                 var existing = await alerts.GetEventsAsync(property.Id, ct);
-                var result = HeatPumpRules.EvaluateProperty(property, rules, reading, existing, now, LocalDay.Zone(property.TimeZone));
+                IReadOnlyList<(DateTimeOffset, double)> recent = [];
+                if (reading is not null && rules.FirstOrDefault(r => r.Type == RuleType.IndoorTemperatureDrop) is { Enabled: true } drop)
+                {
+                    // The rule measures back from the latest recorded reading, so a little more than the window is read.
+                    var history = await heatPumpHistory.QueryAsync(reading.DeviceId, now.AddHours(-drop.Params.DropHours - 1), now.AddMinutes(1), ct);
+                    recent = [.. history.Temperature.Select(t => (t.Time, t.Value))];
+                }
+
+                var visiting = (await visits.ListAsync(property.Id, ct)).Any(v => v.IsOpen);
+                var result = HeatPumpRules.EvaluateProperty(
+                    property, rules, reading, existing, now, LocalDay.Zone(property.TimeZone), recent, visiting);
                 await ApplyAsync(property.Id, property.Name, result, ct);
             }
         }

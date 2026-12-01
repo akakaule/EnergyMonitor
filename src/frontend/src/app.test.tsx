@@ -161,6 +161,41 @@ describe('PropertyCard', () => {
     expect(document.body.textContent).not.toContain('0,0 kWh');
   });
 
+  it('shows the indoor and outdoor temperature, with the hour of the outdoor one', () => {
+    const now = new Date().toISOString();
+    render(<PropertyCard p={{ ...sommerhus, indoor: { celsius: 9.5, measuredAtUtc: now, humidity: 60, online: true }, outdoor: { celsius: -1.2, measuredAtUtc: '2026-11-08T15:00:00Z' } }} />);
+
+    expect(screen.getByText('9,5 °C')).toBeTruthy();
+    expect(screen.getByText('−1,2 °C')).toBeTruthy();
+    expect(screen.getByText(/· 8\/11 kl\. 16:00/)).toBeTruthy();
+    // A fresh indoor reading needs no time.
+    expect(screen.getByText('Inde', { exact: false }).textContent).toBe('Inde 9,5 °C');
+  });
+
+  it('starts and ends a visit without opening the property, and does not compare a visit day', async () => {
+    const setVisit = vi.spyOn(api, 'setVisit').mockResolvedValue({ visit: { startedAtUtc: '2026-11-08T17:00:00Z' } });
+    const changed = vi.fn();
+    const { rerender } = render(<PropertyCard p={{ ...sommerhus, isHolidayHome: true }} onChanged={changed} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Vi er i Sommerhus' }));
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(setVisit).toHaveBeenCalledWith('sommerhus', true);
+    expect(window.location.hash).not.toContain('ejendom');
+
+    rerender(<PropertyCard p={{ ...sommerhus, isHolidayHome: true, visit: { startedAtUtc: '2026-11-08T17:00:00Z' }, latestDuringVisit: true }} onChanged={changed} />);
+    expect(screen.getByText(/I er i Sommerhus siden 8\/11 kl\. 18:00/)).toBeTruthy();
+    expect(screen.getByText('Døgnet var under et besøg og sammenlignes ikke')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Vi er taget hjem' }));
+    await waitFor(() => expect(setVisit).toHaveBeenLastCalledWith('sommerhus', false));
+  });
+
+  it('offers no visit button on a property that is not a holiday home', () => {
+    render(<PropertyCard p={sommerhus} />);
+
+    expect(screen.queryByRole('button', { name: /Vi er i/ })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Sommerhus: Observer. Åbn detaljer' })).toBeTruthy();
+  });
+
   it('says so when history is too short to compare', () => {
     render(<PropertyCard p={{ ...sommerhus, status: 'Normal', statusLabel: 'Normal', hasBaseline: false, baseline: null, deviationPercent: null }} />);
 
