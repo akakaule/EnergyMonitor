@@ -123,7 +123,7 @@ The pipeline tests run the real application in-process with a controllable clock
 | `Sync:BackfillDays`, `Sync:RefetchDays` | Default 90 and 7 | App settings |
 | `ConnectionStrings:tables` | Table endpoint (managed identity) or an Azurite connection string | Bicep / Aspire |
 | `KeyVault:Uri` | When set, secrets are read from this vault and re-read every 30 minutes | Bicep |
-| `Auth:Mode` | `Oidc` (default), `None` (no sign-in; private network only) or `Development` (local runs) | App settings |
+| `Auth:Mode` | `Oidc` (default), `None` (no sign-in; private network only, and `AllowedHosts` must then list the app's host names: the app refuses to start with `*`) or `Development` (local runs) | App settings |
 | `Storage:Mode`, `Storage:Path` | `Tables` (default, Azure Table Storage/Azurite), `Sqlite` with a file path, or `InMemory` | App settings |
 
 Secrets exist only in Key Vault (or local user secrets). They are never sent to the browser, never part of an API response, and are kept out of logs: metering point ids are logged as their last four digits, and Telegram and Sensibo requests (whose URLs contain the bot token and API key) are excluded from HTTP logging, with the query redacted from traces. Tests assert this on captured log output.
@@ -276,7 +276,7 @@ The summer house's heat pump is a module of its own, on with `Sensibo:Enabled` a
 - **Recording**: every 15 minutes the scheduler reads the devices' current state and Sensibo's rolling 24 hours of measurements and stores them (one row per device and hour, in any storage mode). A gap shorter than a day is filled in by the next run. Long ranges are averaged to about 720 points.
 - **Alarms** on Telegram (see [Alarm rules](#alarm-rules)) for the property the heat pump is linked to, under Indstillinger → Varmepumpe. Thresholds are edited with the property's other rules. A failed collection never judges the stale readings, so a Sensibo outage raises one technical alarm instead of false frost or offline alarms.
 - The daily report gets a line such as `Sommerhus · varmepumpe: 9,5 °C inde, 60 % fugt. Tændt: varme 10 °C.`
-- **The key stays on the server.** The browser calls `/api/heatpump/sensibo/…`, a fixed allowlist of the Sensibo endpoints the page uses (`users/me/pods`, `pods/{id}`, `acStates`, `historicalMeasurements`, `smartmode`, `timer`); the server adds the key. Reads need the viewer role and changes the admin role, so with `Auth:Mode=None` everyone on the tailnet can control the heat pump. Sensibo errors come back as codes (`sensibo_key_rejected`, `sensibo_rate_limited`, …), never as a 401.
+- **The key stays on the server.** The browser calls `/api/heatpump/sensibo/…`, a fixed allowlist of the Sensibo endpoints the page uses (`users/me/pods`, `pods/{id}`, `acStates`, `historicalMeasurements`, `smartmode`, `timer`) and of their query (`fields` with the device fields the page shows, `days`); the server adds the key. Reads need the viewer role and changes the admin role, so with `Auth:Mode=None` everyone on the tailnet can control the heat pump. Sensibo errors come back as codes (`sensibo_key_rejected`, `sensibo_rate_limited`, …), never as a 401.
 - Requests are gzip-compressed, which Sensibo rewards with a higher rate limit, and there are no automatic retries.
 - **MCP** gets one read-only tool, `get_heatpump_status`. There are deliberately no tools that change the heat pump.
 

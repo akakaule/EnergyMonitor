@@ -133,6 +133,42 @@ public class LocalModeTests
         Assert.Contains("current_tariffs", structured.GetProperty("assumptions").EnumerateArray().Select(a => a.GetString()));
     }
 
+    [Theory]
+    [InlineData("*")]
+    [InlineData("")]
+    [InlineData("energy.example.ts.net;*")]
+    public void WithoutSignIn_TheAppRefusesToStart_UnlessItKnowsItsHostNames(string allowedHosts)
+    {
+        using var app = new AppFactory(local: true).WithWebHostBuilder(b => b.UseSetting("AllowedHosts", allowedHosts));
+
+        var error = Assert.ThrowsAny<Exception>(() => app.CreateClient());
+
+        Assert.Contains("Auth:Mode=None requires AllowedHosts", error.ToString());
+    }
+
+    [Fact]
+    public async Task WithoutSignIn_ARequestUnderAnotherHostName_IsRefused()
+    {
+        using var app = new AppFactory(local: true);
+        using var client = app.ClientFor(null);
+        client.DefaultRequestHeaders.Host = "evil.example";
+
+        var response = await client.GetAsync("/api/me");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnEndpointThatNamesNoPolicy_StillNeedsASignedInHouseholdMember()
+    {
+        using var app = new AppFactory();
+
+        var fallback = await app.Get<Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider>().GetFallbackPolicyAsync();
+
+        Assert.NotNull(fallback);
+        Assert.Contains(fallback.Requirements, r => r is RoleRequirement { AdminOnly: false });
+    }
+
     [Fact]
     public void DevelopmentSignIn_IsStillRefused_OutsideDevelopment()
     {

@@ -128,6 +128,12 @@ public sealed class AppFactory : WebApplicationFactory<Program>
         builder.UseSetting("Storage:Mode", "InMemory");
         builder.UseSetting("Schedule:Enabled", "false");
         builder.UseSetting("Auth:Mode", Local ? AuthOptions.ModeNone : AuthOptions.ModeDevelopment);
+        if (Local)
+        {
+            // The test client calls the app as "localhost"; without sign-in the app insists on knowing its names.
+            builder.UseSetting("AllowedHosts", "localhost");
+        }
+
         builder.UseSetting("Auth:DevUser", "");
         builder.UseSetting("Auth:Users:0:Subject", Admin);
         builder.UseSetting("Auth:Users:0:Role", UserRoles.Admin);

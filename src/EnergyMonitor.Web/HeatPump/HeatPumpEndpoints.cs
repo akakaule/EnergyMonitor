@@ -33,6 +33,50 @@ public static partial class HeatPumpEndpoints
     [GeneratedRegex("^[A-Za-z0-9]{1,64}$")]
     private static partial Regex DeviceIdRegex();
 
+    // The device fields the page shows. Sensibo holds more about a device (its address and position, the
+    // account's users), and `fields=*` would hand all of it to any signed-in viewer.
+    private static readonly HashSet<string> AllowedFields = new(StringComparer.Ordinal)
+    {
+        "id", "room", "acState", "measurements", "mainMeasurementsSensor", "remoteCapabilities",
+        "connectionStatus", "temperatureUnit", "smartMode", "timer",
+    };
+
+    /// <summary>
+    /// The query Sensibo gets: only <c>fields</c> (from <see cref="AllowedFields"/>) and <c>days</c> (1-7).
+    /// A client's own <c>apiKey</c> is dropped, since the server adds its key; anything else is refused.
+    /// </summary>
+    internal static bool TryReadQuery(IQueryCollection source, out List<KeyValuePair<string, string?>> query)
+    {
+        query = [];
+        foreach (var (key, values) in source)
+        {
+            if (string.Equals(key, "apiKey", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (values.Count != 1 || values[0] is not { Length: > 0 } value)
+            {
+                return false;
+            }
+
+            var valid = key switch
+            {
+                "fields" => value.Split(',').All(AllowedFields.Contains),
+                "days" => value.Length == 1 && value[0] is >= '1' and <= '7',
+                _ => false,
+            };
+            if (!valid)
+            {
+                return false;
+            }
+
+            query.Add(new(key, value));
+        }
+
+        return true;
+    }
+
     public static bool IsEnabled(IConfiguration configuration) => configuration.GetValue<bool>("Sensibo:Enabled");
 
     /// <summary>Proxy requests per user and minute. The page needs a few per minute; this is far above that.</summary>
@@ -190,7 +234,12 @@ public static partial class HeatPumpEndpoints
             return;
         }
 
-        var query = request.Query.SelectMany(pair => pair.Value.Select(value => new KeyValuePair<string, string?>(pair.Key, value)));
+        if (!TryReadQuery(request.Query, out var query))
+        {
+            await Fail(response, StatusCodes.Status400BadRequest, "invalid_query");
+            return;
+        }
+
         using var upstreamRequest = new HttpRequestMessage(new HttpMethod(request.Method), sensibo.WithKey(path, query));
         if (HttpMethods.IsPost(request.Method) || HttpMethods.IsPut(request.Method) || HttpMethods.IsPatch(request.Method))
         {

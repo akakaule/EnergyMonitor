@@ -176,11 +176,24 @@ public static class AuthSetup
         builder.Services.AddSingleton<IAuthorizationHandler, RoleHandler>();
         builder.Services.AddAuthorizationBuilder()
             .AddPolicy(Viewer, p => p.RequireAuthenticatedUser().AddRequirements(new RoleRequirement(adminOnly: false)))
-            .AddPolicy(Admin, p => p.RequireAuthenticatedUser().AddRequirements(new RoleRequirement(adminOnly: true)));
+            .AddPolicy(Admin, p => p.RequireAuthenticatedUser().AddRequirements(new RoleRequirement(adminOnly: true)))
+            // An endpoint that names no policy still needs a signed-in household member. Anything meant to be
+            // open (health probes, sign-in, the page itself) says so with AllowAnonymous.
+            .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().AddRequirements(new RoleRequirement(adminOnly: false)).Build());
 
         var auth = builder.Configuration.GetSection("Auth").Get<AuthOptions>() ?? new AuthOptions();
         if (IsNone(builder.Configuration))
         {
+            // Without sign-in, the Host name is the only thing between a web page open in a browser on the
+            // private network and the administrator's API: a page can point its own domain at this machine
+            // (DNS rebinding) and would then be answered. So the app must know which names are its own.
+            var hosts = (builder.Configuration["AllowedHosts"] ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (hosts.Length == 0 || hosts.Contains("*"))
+            {
+                throw new InvalidOperationException(
+                    "Auth:Mode=None requires AllowedHosts to list the host names the app is reached by (e.g. energy.example.ts.net;localhost), not '*'.");
+            }
+
             builder.Services.AddAuthentication(LocalAuthHandler.SchemeName)
                 .AddScheme<AuthenticationSchemeOptions, LocalAuthHandler>(LocalAuthHandler.SchemeName, null);
             return;

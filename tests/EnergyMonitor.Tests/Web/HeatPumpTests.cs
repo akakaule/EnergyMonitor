@@ -342,6 +342,27 @@ public class HeatPumpTests : IAsyncLifetime
         Assert.Equal(1, PodCalls);
     }
 
+    [Theory]
+    [InlineData("?fields=*")]
+    [InlineData("?fields=id,location")]
+    [InlineData("?fields=id&fields=room")]
+    [InlineData("?fields=")]
+    [InlineData("?days=8")]
+    [InlineData("?days=0")]
+    [InlineData("?days=1&type=json")]
+    [InlineData("?Fields=id")]
+    public async Task Proxy_RefusesAQueryThePageDoesNotUse_BeforeSensiboIsCalled(string query)
+    {
+        using var viewer = _app.ClientFor(AppFactory.Viewer);
+        var before = _app.Fake.Locked(() => _app.Fake.Sensibo.Queries.Count);
+
+        var response = await viewer.GetAsync(Pods + query);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_query", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Equal(before, _app.Fake.Locked(() => _app.Fake.Sensibo.Queries.Count));
+    }
+
     [Fact]
     public async Task Proxy_ForwardsWithTheServersKey_ReplacingAnyClientKey()
     {

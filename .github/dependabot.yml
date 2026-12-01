@@ -1,4 +1,4 @@
-# Keeps the commit-SHA pins of the workflow actions current.
+# Keeps the commit-SHA pins of the workflow actions, the NuGet and npm packages and the Docker base images current.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -10,3 +10,39 @@ updates:
       codeql:
         patterns:
           - github/codeql-action*
+
+  # Versions are managed centrally in Directory.Packages.props.
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Packages released together must be updated together.
+      aspire:
+        patterns:
+          - Aspire.*
+      opentelemetry:
+        patterns:
+          - OpenTelemetry*
+          - Azure.Monitor.OpenTelemetry*
+      microsoft:
+        patterns:
+          - Microsoft.*
+          - System.*
+      testing:
+        patterns:
+          - xunit*
+
+  - package-ecosystem: npm
+    directory: /src/frontend
+    schedule:
+      interval: weekly
+    groups:
+      # Build and test tooling in one PR; what ships to the browser gets its own.
+      development:
+        dependency-type: development
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
