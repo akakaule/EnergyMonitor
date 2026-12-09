@@ -222,6 +222,29 @@ describe('Overview', () => {
     expect(screen.getByText('Ingen alarmer.')).toBeTruthy();
   });
 
+  it('shows one property at a time, chosen at the top and remembered', async () => {
+    localStorage.clear();
+    const hjem = { ...sommerhus, id: 'hjem', name: 'Hjem', isHolidayHome: false };
+    vi.spyOn(api, 'properties').mockResolvedValue([hjem, sommerhus]);
+    vi.spyOn(api, 'alerts').mockResolvedValue([]);
+    vi.spyOn(api, 'health').mockRejectedValue(new TypeError('failed to fetch'));
+
+    const first = render(<Overview />);
+
+    const pick = (await screen.findByLabelText('Ejendom')) as HTMLSelectElement;
+    expect(pick.value).toBe('hjem');
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: /^Hjem:/ })).toBeTruthy();
+
+    fireEvent.change(pick, { target: { value: 'sommerhus' } });
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: /^Sommerhus:/ })).toBeTruthy();
+
+    first.unmount();
+    render(<Overview />);
+    expect(((await screen.findByLabelText('Ejendom')) as HTMLSelectElement).value).toBe('sommerhus');
+  });
+
   it('shows an error with a retry instead of empty cards when the server cannot be reached', async () => {
     vi.spyOn(api, 'properties').mockRejectedValue(new TypeError('failed to fetch'));
     vi.spyOn(api, 'alerts').mockResolvedValue([]);

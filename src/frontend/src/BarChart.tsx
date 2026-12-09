@@ -29,6 +29,8 @@ interface Props {
   compact?: boolean;
   /** How a value is written in the tooltip and for screen readers. kWh with two decimals unless given. */
   format?: (value: number) => string;
+  /** The widest a bar may be; 24px unless given. A chart with few bars and much room can ask for more. */
+  maxBarWidth?: number;
 }
 
 /** A round axis maximum at or above the data, with 2–4 even steps. */
@@ -58,7 +60,7 @@ function describe(bar: Bar, format: (value: number) => string): string {
   return `${bar.title}: ${format(bar.value)}${bar.state === 'partial' ? ' (ufuldstændigt døgn)' : ''}${bar.note ? ` (${bar.note})` : ''}`;
 }
 
-export function BarChart({ bars, ariaLabel, height = 200, reference, selectedKey, onSelect, compact, format = defaultFormat }: Props) {
+export function BarChart({ bars, ariaLabel, height = 200, reference, selectedKey, onSelect, compact, format = defaultFormat, maxBarWidth = 24 }: Props) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
 
@@ -71,8 +73,8 @@ export function BarChart({ bars, ariaLabel, height = 200, reference, selectedKey
   // Bars grow from the zero line, which is above the bottom of the plot when a value is negative.
   const base = y(0);
   const band = bars.length > 0 ? plotW / bars.length : plotW;
-  // Bars are capped at 24px and always leave a 2px gap, so neighbours never touch.
-  const barW = Math.max(1, Math.min(24, band - 2));
+  // Bars are capped in width and leave a gap (at least 2px, a quarter of the column when wide), so neighbours never touch.
+  const barW = Math.max(1, Math.min(maxBarWidth, band - Math.max(2, maxBarWidth > 24 ? band * 0.25 : 0)));
   const labelEvery = Math.max(1, Math.ceil(bars.length / Math.max(1, Math.floor(plotW / 34))));
   const ticks: number[] = [];
   for (let i = Math.round(bottom / step); i * step <= top + step / 2; i++) ticks.push(Number((i * step).toFixed(10)));

@@ -237,7 +237,7 @@ main > .small {
 
 .page-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 4px 12px;
   flex-wrap: wrap;
@@ -246,6 +246,28 @@ main > .small {
 
 .page-head h1 {
   margin: 0;
+}
+
+/* The choice of property is the page's heading: a pill with the name and an arrow. */
+.property-pick {
+  font-size: 1rem;
+  letter-spacing: 0;
+}
+
+.property-pick select {
+  appearance: none;
+  min-height: 44px;
+  padding: 6px 40px 6px 18px;
+  border-color: var(--border);
+  border-radius: 999px;
+  font-size: 1.15rem;
+  font-weight: 600;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236f6d68' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  background-size: 16px;
 }
 
 .page-status {
@@ -436,13 +458,6 @@ main > .small {
   font-variant-numeric: tabular-nums;
 }
 
-.stats .tile-cost {
-  margin-top: 2px;
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--muted);
-}
-
 .costs-detail {
   margin: 0 0 16px;
 }
@@ -513,20 +528,6 @@ main > .small {
   font-variant-numeric: tabular-nums;
 }
 
-.stats-tiles {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.stats-tiles > div {
-  background: var(--inset);
-  border-radius: 10px;
-  padding: 10px 12px;
-  min-width: 0;
-}
-
 .facts {
   margin: 12px 0;
   display: grid;
@@ -537,8 +538,78 @@ main > .small {
   margin: 0;
 }
 
-.spark {
-  margin-top: 16px;
+/* One property on the overview: the day's card, the two sums as small cards, and the chart across. */
+.property {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.property .card {
+  margin-bottom: 0;
+}
+
+.property > .card-link,
+.property-wide {
+  grid-column: 1 / -1;
+}
+
+.property > p.property-wide {
+  margin: 0;
+}
+
+@media (min-width: 860px) {
+  .property {
+    grid-template-columns: 2fr 1fr;
+    gap: 16px;
+  }
+
+  .property > .card-link {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+}
+
+.sum-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 14px 16px;
+}
+
+.sum-card h3,
+.card-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.card-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.card-title + .small {
+  margin: 2px 0 0;
+}
+
+.sum-value {
+  margin: 4px 0 0;
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.sum-cost {
+  margin: 2px 0 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Status ---------- */

@@ -92,9 +92,11 @@ function VisitControl({ p, onChanged }: { p: PropertySummary; onChanged?: () => 
 export function PropertyCard({ p, pricing = false, onChanged }: { p: PropertySummary; pricing?: boolean; onChanged?: () => void }) {
   const latest = p.latestComplete?.date;
   const cost = (days: number) =>
-    pricing && latest ? <dd className="tile-cost"><Approx id={p.id} from={addDays(latest, -(days - 1))} to={latest} /></dd> : null;
-  // The whole card is the link (its ::before covers the card), and the visit button sits above it.
+    pricing && latest ? <p className="sum-cost"><Approx id={p.id} from={addDays(latest, -(days - 1))} to={latest} /></p> : null;
+  // The day's card is the link as a whole (its ::before covers the card), and the visit button sits above it.
+  // The sums and the chart are cards of their own beside and below it.
   return (
+    <div className="property">
     <article className="card card-link">
       <div className="card-head">
         <h2>
@@ -120,36 +122,6 @@ export function PropertyCard({ p, pricing = false, onChanged }: { p: PropertySum
         </>
       )}
 
-      <dl className="stats stats-tiles">
-        <div>
-          <dt>Seneste 7 døgn</dt>
-          <dd>{kWh(p.sum7)}</dd>
-          {cost(7)}
-        </div>
-        <div>
-          <dt>Seneste 30 døgn</dt>
-          <dd>{kWh(p.sum30)}</dd>
-          {cost(30)}
-        </div>
-      </dl>
-      {p.latestComplete && (p.sum7 === null || p.sum30 === null) && (
-        <p className="muted small">Summer vises kun, når alle døgn i perioden er komplette.</p>
-      )}
-
-      {p.sparkline.length > 0 && (
-        <div className="spark">
-          <BarChart
-            compact
-            height={44}
-            ariaLabel={`Forbrug de seneste ${p.sparkline.length} komplette døgn, ${shortDate(p.sparkline[0].date)} til ${shortDate(p.sparkline[p.sparkline.length - 1].date)}`}
-            bars={p.sparkline.map((d) => ({ key: d.date, label: '', title: longDate(d.date), value: d.kWh, state: 'complete' as const }))}
-            // The latest day stands out, so the bar can be tied to the large number above.
-            selectedKey={p.sparkline[p.sparkline.length - 1].date}
-          />
-          <p className="muted small">Seneste {p.sparkline.length} komplette døgn</p>
-        </div>
-      )}
-
       {p.pendingDays.length > 0 && (
         <p className="note note-info">Data for {dayRange(p.pendingDays)} er endnu ikke komplette.</p>
       )}
@@ -165,6 +137,37 @@ export function PropertyCard({ p, pricing = false, onChanged }: { p: PropertySum
         {!p.monitoringEnabled ? ' · overvågning på pause' : ''}
       </p>
     </article>
+
+      <section className="card sum-card">
+        <h3>Seneste 7 døgn</h3>
+        <p className="sum-value">{kWh(p.sum7)}</p>
+        {cost(7)}
+      </section>
+      <section className="card sum-card">
+        <h3>Seneste 30 døgn</h3>
+        <p className="sum-value">{kWh(p.sum30)}</p>
+        {cost(30)}
+      </section>
+      {p.latestComplete && (p.sum7 === null || p.sum30 === null) && (
+        <p className="muted small property-wide">Summer vises kun, når alle døgn i perioden er komplette.</p>
+      )}
+
+      {p.sparkline.length > 0 && (
+        <section className="card property-wide">
+          <h3 className="card-title">Forbrug pr. døgn</h3>
+          <p className="muted small">Seneste {p.sparkline.length} komplette døgn · kWh</p>
+          <BarChart
+            height={240}
+            maxBarWidth={56}
+            ariaLabel={`Forbrug de seneste ${p.sparkline.length} komplette døgn, ${shortDate(p.sparkline[0].date)} til ${shortDate(p.sparkline[p.sparkline.length - 1].date)}`}
+            bars={p.sparkline.map((d) => ({ key: d.date, label: shortDate(d.date), title: longDate(d.date), value: d.kWh, state: 'complete' as const }))}
+            reference={p.hasBaseline && p.baseline !== null ? { value: p.baseline, label: `Median ${kWh(p.baseline)}` } : null}
+            // The latest day stands out, so the bar can be tied to the large number above.
+            selectedKey={p.sparkline[p.sparkline.length - 1].date}
+          />
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -177,18 +180,57 @@ function SourceNote({ health }: { health: Health }) {
   return null;
 }
 
+const CHOSEN_KEY = 'overview.property';
+
+function readChosen(): string | null {
+  try {
+    return localStorage.getItem(CHOSEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeChosen(id: string): void {
+  try {
+    localStorage.setItem(CHOSEN_KEY, id);
+  } catch {
+    // Storage can be unavailable (private mode); the choice then lasts for this visit.
+  }
+}
+
 export function Overview() {
   const properties = useLoad(() => api.properties(), 'properties');
   const alerts = useLoad(() => api.alerts('open'), 'alerts');
   const health = useLoad(() => api.health(), 'health');
   const features = useLoad(() => api.features(), 'features');
 
+  // With more than one property the overview shows one at a time, chosen at the top and remembered.
+  const [chosenId, setChosenId] = useState(readChosen);
+  const all = properties.data ?? [];
+  const chosen = all.find((p) => p.id === chosenId) ?? all[0];
+  const shown = chosen ? [chosen] : [];
+
   const open = alerts.data?.length ?? 0;
 
   return (
     <>
       <div className="page-head">
-        <h1>Oversigt</h1>
+        {all.length > 1 ? (
+          <h1 className="property-pick">
+            <select
+              aria-label="Ejendom"
+              value={chosen.id}
+              onChange={(e) => {
+                setChosenId(e.target.value);
+                writeChosen(e.target.value);
+              }}
+            >
+              {all.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </h1>
+        ) : (
+          <h1>Oversigt</h1>
+        )}
         {alerts.data && (
           <p className={open > 0 ? 'page-status page-status-open' : 'page-status'}>
             {open === 0 ? 'Ingen aktive alarmer' : open === 1 ? '1 aktiv alarm' : `${open} aktive alarmer`}
@@ -199,14 +241,14 @@ export function Overview() {
       {health.data && <SourceNote health={health.data} />}
       {properties.loading && !properties.data && <p className="muted">Henter…</p>}
 
-      <div className="cards">
-        {properties.data?.map((p) => <PropertyCard key={p.id} p={p} pricing={features.data?.pricing ?? false} onChanged={properties.reload} />)}
+      <div>
+        {shown.map((p) => <PropertyCard key={p.id} p={p} pricing={features.data?.pricing ?? false} onChanged={properties.reload} />)}
       </div>
       {properties.data?.length === 0 && (
         <p className="note note-info">Der er ikke oprettet nogen ejendomme endnu. Opret dem under Indstillinger.</p>
       )}
 
-      {features.data?.pricing && properties.data && <PriceCards properties={properties.data} />}
+      {features.data?.pricing && properties.data && <PriceCards properties={shown} />}
 
       <section>
         <h2 className="section-title">
