@@ -153,14 +153,14 @@ export function BarChart({ bars, ariaLabel, height = 200, reference, selectedKey
         })}
 
         {!compact && reference && (
-          <g>
-            <line x1={pad.left} x2={width - pad.right} y1={y(reference.value)} y2={y(reference.value)} className="reference" />
-            <text x={width - pad.right} y={y(reference.value) - 4} className="reference-label" textAnchor="end">
-              {reference.label}
-            </text>
-          </g>
+          <line x1={pad.left} x2={width - pad.right} y1={y(reference.value)} y2={y(reference.value)} className="reference" />
         )}
       </svg>
+
+      {/* The line is named under the plot: written on it, the name would cover the bars it crosses. */}
+      {!compact && reference && (
+        <p className="legend reference-legend"><span className="swatch swatch-line" />{reference.label}</p>
+      )}
 
       {!compact && active && hover !== null && (
         <div

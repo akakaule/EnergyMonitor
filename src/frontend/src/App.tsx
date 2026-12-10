@@ -64,7 +64,7 @@ export function App() {
         </a>
         {me && (
           <nav aria-label="Hovedmenu">
-            <a href="#/" aria-current={route.page === 'overview' ? 'page' : undefined}>Oversigt</a>
+            <a href="#/" aria-current={route.page === 'overview' ? 'page' : route.page === 'property' ? 'true' : undefined}>Oversigt</a>
             {features?.heatpump && (
               <a href="#/varmepumpe" aria-current={route.page === 'heatpump' ? 'page' : undefined}>Varmepumpe</a>
             )}

@@ -190,7 +190,8 @@ function readChosen(): string | null {
   }
 }
 
-function writeChosen(id: string): void {
+/** Remembers which property the overview shows, so the way back from its details lands on it. */
+export function writeChosen(id: string): void {
   try {
     localStorage.setItem(CHOSEN_KEY, id);
   } catch {

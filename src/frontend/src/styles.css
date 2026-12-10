@@ -147,7 +147,7 @@ a {
   background: var(--inset);
 }
 
-.top nav a[aria-current='page'] {
+.top nav a[aria-current] {
   color: var(--ink);
   background: var(--wash-info);
   font-weight: 600;
@@ -1586,12 +1586,10 @@ input[type='checkbox'] {
   stroke-width: 1;
 }
 
-.reference-label {
-  fill: var(--ink-2);
-  font-size: 11px;
-  paint-order: stroke;
-  stroke: var(--surface);
-  stroke-width: 3px;
+.legend.reference-legend {
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
 }
 
 .tooltip {
@@ -1796,6 +1794,33 @@ input[type='checkbox'] {
 
 .detail-head {
   margin-bottom: 4px;
+}
+
+/* The way back is a pill like the overview's choice of property, large enough for a thumb. */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 14px;
+  padding: 6px 18px 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.back-link span {
+  font-size: 1.3rem;
+  line-height: 1;
+  color: var(--muted);
+}
+
+.back-link:hover {
+  background: var(--inset);
 }
 
 .detail-head p {

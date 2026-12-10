@@ -1,5 +1,5 @@
 import { HeatingCard } from './Heating';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PropertyCosts } from './Pricing';
 import { api, type DayValue, type HeatPumpDevice } from './api';
 import { BarChart, type Bar } from './BarChart';
@@ -7,6 +7,7 @@ import { AlertList, ErrorNote, StatusBadge, useLoad } from './common';
 import { addDays, celsius, dateTime, daysBetween, hourLabel, humidity, kWh, longDate, measuredAt, number, percent, shortDate, today } from './format';
 import { OnlineBadge } from './HeatPump';
 import { label } from './sensibo';
+import { writeChosen } from './Overview';
 
 type Mode = 'day' | 'week' | 'month' | 'custom';
 
@@ -86,6 +87,9 @@ export function PropertyDetail({ id }: { id: string }) {
   const devices = heatpump.data?.devices.filter((d) => d.propertyId === id) ?? [];
   const property = properties.data?.find((p) => p.id === id);
 
+  // The overview shows one property at a time: the way back leads to this one.
+  useEffect(() => writeChosen(id), [id]);
+
   const choose = (next: Exclude<Mode, 'custom'>) => {
     setMode(next);
     setFrom(addDays(to, -(SPAN[next] - 1)));
@@ -118,7 +122,7 @@ export function PropertyDetail({ id }: { id: string }) {
   return (
     <>
       <div className="detail-head">
-        <a className="link" href="#/">← Oversigt</a>
+        <a className="back-link" href="#/"><span aria-hidden="true">‹</span>Oversigt</a>
         <div className="card-head">
           <h1>{property?.name ?? '…'}</h1>
           {property && <StatusBadge status={property.status} label={property.statusLabel} />}
