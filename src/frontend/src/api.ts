@@ -53,6 +53,8 @@ export interface PropertySummary {
   indoor?: Temperature | null;
   /** The latest finished hour from the weather service, fetched with each sync (twice a day). */
   outdoor?: Temperature | null;
+  /** The Shelly device id of a room sensor in the property, read through Shelly Cloud. */
+  roomSensorId?: string | null;
 }
 
 export interface Visit {
@@ -236,6 +238,33 @@ export interface Features {
   pricing: boolean;
   mcp: boolean;
   heatpump: boolean;
+  /** Room sensors (Shelly Cloud) are on. Older servers leave it out. */
+  roomSensor?: boolean;
+}
+
+/** A property's room sensor as of the server's last collection; the reading is null until it has been read. */
+export interface RoomSensor {
+  id: string;
+  propertyId: string;
+  /** The name given in the Shelly app. */
+  name: string | null;
+  temperature: number | null;
+  humidity: number | null;
+  /** Battery charge in percent. */
+  battery: number | null;
+  /** When the sensor last reported. A battery sensor sleeps between reports, so this can be hours old. */
+  measuredAtUtc: string | null;
+}
+
+export interface RoomSensorStatus {
+  /** Whether the server has a Shelly Cloud key and server. */
+  configured: boolean;
+  lastSuccessAtUtc: string | null;
+  lastAttemptAtUtc: string | null;
+  /** An error code, explained by `errorText`. */
+  lastError: string | null;
+  intervalMinutes: number;
+  sensors: RoomSensor[];
 }
 
 /** A heat pump as of the server's last background collection. */
@@ -335,6 +364,9 @@ const pod = (id: string, suffix: string) => `pods/${encodeURIComponent(id)}${suf
 export const api = {
   features: () => request<Features>('GET', '/api/features'),
   heatpump: () => request<HeatPumpStatus>('GET', '/api/heatpump'),
+  roomSensors: () => request<RoomSensorStatus>('GET', '/api/roomsensors'),
+  roomSensorHistory: (deviceId: string, days: number) =>
+    request<RawHistory>('GET', `/api/roomsensors/history/${encodeURIComponent(deviceId)}?days=${days}`),
   heatpumpHistory: (deviceId: string, days: number) =>
     request<RawHistory>('GET', `/api/heatpump/history/${encodeURIComponent(deviceId)}?days=${days}`),
   pods: async () => (await sensibo<Pod[] | undefined>('GET', `users/me/pods?fields=${POD_FIELDS}`)) ?? [],
@@ -376,8 +408,19 @@ export const api = {
   meteringPoints: () => request<MeteringPoint[]>('GET', '/api/admin/metering-points'),
   createProperty: (name: string, meteringPointId: string | null) =>
     request<{ id: string }>('POST', '/api/admin/properties', { name, meteringPointId, monitoringEnabled: true }),
-  saveProperty: (id: string, name: string, meteringPointId: string | null, monitoringEnabled: boolean, position: { latitude: number; longitude: number } | null, isHolidayHome: boolean) =>
-    request<void>('PUT', `/api/admin/properties/${id}`, { name, meteringPointId, monitoringEnabled, latitude: position?.latitude ?? null, longitude: position?.longitude ?? null, isHolidayHome }),
+  /** `roomSensorId` undefined leaves the room sensor as it is, and empty removes it. */
+  saveProperty: (
+    id: string,
+    name: string,
+    meteringPointId: string | null,
+    monitoringEnabled: boolean,
+    position: { latitude: number; longitude: number } | null,
+    isHolidayHome: boolean,
+    roomSensorId?: string,
+  ) =>
+    request<void>('PUT', `/api/admin/properties/${id}`, {
+      name, meteringPointId, monitoringEnabled, latitude: position?.latitude ?? null, longitude: position?.longitude ?? null, isHolidayHome, roomSensorId,
+    }),
   setVisit: (id: string, present: boolean) => request<{ visit: Visit | null }>('PUT', `/api/properties/${id}/visit`, { present }),
   heating: (id: string, days: number) => request<HeatingView>('GET', `/api/properties/${id}/heating?days=${days}`),
   deleteData: (id: string) => request<void>('DELETE', `/api/admin/properties/${id}/data`),
@@ -412,6 +455,13 @@ const ERRORS: Record<string, string> = {
   sensibo_unreachable: 'Der er ingen forbindelse til Sensibo.',
   sensibo_timeout: 'Sensibo svarede ikke i tide. Prøv igen.',
   sensibo_bad_request: 'Sensibo afviste værdien. Varmepumpen understøtter den måske ikke.',
+  invalid_room_sensor: 'Rumsensorens enheds-id må kun have bogstaver, tal, - og _ (f.eks. e4b063f0a1b2).',
+  shelly_not_configured: 'Der er ikke sat en Shelly Cloud-nøgle og server op på serveren.',
+  shelly_key_rejected: 'Shelly Cloud afviste nøglen. Den skal udskiftes på serveren (den skifter, når kodeordet til Shelly-kontoen skiftes).',
+  shelly_rate_limited: 'Shelly Cloud begrænser antallet af kald lige nu.',
+  shelly_error: 'Shelly Cloud svarede med en fejl. Der prøves igen ved næste aflæsning.',
+  shelly_unreachable: 'Der er ingen forbindelse til Shelly Cloud.',
+  shelly_timeout: 'Shelly Cloud svarede ikke i tide.',
   collect_running: 'Målingerne hentes allerede.',
   invalid_device: 'En af varmepumperne findes ikke længere. Hent siden igen.',
   invalid_days: 'Vælg et gyldigt antal dage.',

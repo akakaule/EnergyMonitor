@@ -12,6 +12,7 @@ public static class PricingEndpoints
             pricing = app.Configuration.GetValue<bool>("Pricing:Enabled"),
             mcp = app.Configuration.GetValue<bool>("Mcp:Enabled"),
             heatpump = HeatPump.HeatPumpEndpoints.IsEnabled(app.Configuration),
+            roomSensor = RoomSensors.RoomSensorEndpoints.IsEnabled(app.Configuration),
         }).RequireAuthorization(AuthSetup.Viewer);
         if (!app.Configuration.GetValue<bool>("Pricing:Enabled")) return;
         var api = app.MapGroup("/api/energy").RequireAuthorization(AuthSetup.Viewer);

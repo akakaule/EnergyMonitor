@@ -206,13 +206,14 @@ public sealed partial class MonitorPipeline(
 /// <summary>
 /// The one background loop. Each minute it runs the slots that are due in local time. A slot is claimed
 /// in storage before it runs, so a restart neither repeats a slot nor loses one that fell due while the
-/// app was down. The heat pump is collected every 15 minutes on the same loop. With pricing on, the
+/// app was down. The heat pump and the room sensors are collected every 15 minutes on the same loop. With pricing on, the
 /// day-ahead prices get a slot of their own in the afternoon, when tomorrow's have been published.
 /// </summary>
 public sealed partial class SchedulerService(
     MonitorPipeline pipeline,
     ReportService reports,
     HeatPumpCollector heatPump,
+    EnergyMonitor.Web.RoomSensors.RoomSensorCollector roomSensors,
     OutboxDispatcher dispatcher,
     IStateStore state,
     TimeProvider time,
@@ -284,6 +285,7 @@ public sealed partial class SchedulerService(
         }
 
         await heatPump.RunIfDueAsync(ct);
+        await roomSensors.RunIfDueAsync(ct);
         await dispatcher.DispatchAsync(ct);
     }
 

@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Copies the Eloverblik and Telegram tokens and the Sensibo API key from Key Vault into the web project's user secrets.
-    The Sensibo key is optional: it is skipped when the vault has no Sensibo--ApiKey.
+    Copies the Eloverblik and Telegram tokens, the Sensibo API key and the Shelly Cloud key from Key Vault into the web
+    project's user secrets. The Sensibo and Shelly keys are optional: each is skipped when the vault does not have it.
 
 .DESCRIPTION
     For a development workstation. Requires `az login` with read access to the vault's secrets.
@@ -38,6 +38,11 @@ if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($sensibo)) {
     $secrets['Sensibo:ApiKey'] = $sensibo.Trim()
 }
 $sensibo = $null
+$shelly = az keyvault secret show --vault-name $Vault --name 'Shelly--AuthKey' --query value -o tsv 2>$null
+if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($shelly)) {
+    $secrets['Shelly:AuthKey'] = $shelly.Trim()
+}
+$shelly = $null
 $stored = @($secrets.Keys) -join ', '
 
 $secrets | ConvertTo-Json -Compress | dotnet user-secrets set --project $Project | Out-Null

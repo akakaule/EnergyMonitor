@@ -10,6 +10,7 @@ using EnergyMonitor.Web.Eloverblik;
 using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Jobs;
 using EnergyMonitor.Web.Notifications;
+using EnergyMonitor.Web.RoomSensors;
 using EnergyMonitor.Web.Storage;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Logs;
@@ -24,7 +25,7 @@ if (args is ["copy-tables", ..])
 var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 
-// Secrets (Eloverblik--RefreshToken, Telegram--BotToken, Sensibo--ApiKey, Auth--ClientSecret) come from Key Vault through
+// Secrets (Eloverblik--RefreshToken, Telegram--BotToken, Sensibo--ApiKey, Shelly--AuthKey, Auth--ClientSecret) come from Key Vault through
 // the app's managed identity. Reloading lets a renewed Eloverblik token take effect without a restart.
 if (builder.Configuration["KeyVault:Uri"] is { Length: > 0 } vaultUri)
 {
@@ -125,6 +126,7 @@ builder.Services.AddHttpClient(EnergyMonitor.Web.Weather.OpenMeteoClient.HttpCli
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.AddHeatPump();
+builder.AddRoomSensors();
 builder.AddEnergyMonitorAuth();
 builder.AddEnergyMcp();
 builder.Services.ConfigureApiChallenges();
@@ -170,6 +172,7 @@ app.MapAuthEndpoints();
 app.MapApi();
 app.MapPricing();
 app.MapHeatPump();
+app.MapRoomSensors();
 app.MapEnergyMcp();
 app.MapFallback("/api/{**rest}", () => Results.NotFound()).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();

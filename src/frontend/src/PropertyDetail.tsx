@@ -1,13 +1,14 @@
 import { HeatingCard } from './Heating';
 import { useEffect, useState } from 'react';
 import { PropertyCosts } from './Pricing';
-import { api, type DayValue, type HeatPumpDevice } from './api';
+import { api, codeText, type DayValue, type HeatPumpDevice, type RoomSensor } from './api';
 import { BarChart, type Bar } from './BarChart';
 import { AlertList, ErrorNote, StatusBadge, useLoad } from './common';
 import { addDays, celsius, dateTime, daysBetween, hourLabel, humidity, kWh, longDate, measuredAt, number, percent, shortDate, today } from './format';
 import { OnlineBadge } from './HeatPump';
 import { label } from './sensibo';
 import { writeChosen } from './Overview';
+import { ReadingHistory } from './ReadingHistory';
 
 type Mode = 'day' | 'week' | 'month' | 'custom';
 
@@ -71,6 +72,40 @@ export function HeatPumpCard({ device }: { device: HeatPumpDevice }) {
   );
 }
 
+const ROOM_RANGES = [1, 7, 30, 365];
+// A battery sensor reports when the room changes, and otherwise only every few hours.
+const ROOM_MIN_GAP_MS = 6 * 3_600_000;
+
+/** The room sensor in the property (Shelly), as of the server's last collection, with its recorded history. */
+export function RoomSensorCard({ sensor, error }: { sensor: RoomSensor; error: string | null }) {
+  const name = sensor.name ?? 'Rumsensor';
+  return (
+    <>
+      <section className="card heatpump-card" aria-label={`Rumsensor: ${name}`}>
+        <div className="card-head">
+          <h2>{name}</h2>
+        </div>
+        <p className="hero">{celsius(sensor.temperature)}</p>
+        <p className="card-date">Inde · rumsensor · {sensor.measuredAtUtc ? `målt ${measuredAt(sensor.measuredAtUtc)}` : 'endnu ikke aflæst'}</p>
+        <dl className="stats">
+          <div><dt>Luftfugtighed</dt><dd>{humidity(sensor.humidity)}</dd></div>
+          <div><dt>Batteri</dt><dd>{sensor.battery === null ? '–' : `${number(sensor.battery, 0)} %`}</dd></div>
+        </dl>
+        {error && <p className="note note-warn">Seneste aflæsning fejlede: {error}</p>}
+      </section>
+      <ReadingHistory
+        key={sensor.id}
+        title={`Historik · ${name}`}
+        cacheKey={`roomsensor-history|${sensor.id}`}
+        load={(days) => api.roomSensorHistory(sensor.id, days)}
+        ranges={ROOM_RANGES}
+        minGapMs={ROOM_MIN_GAP_MS}
+        note="Sensoren sender, når temperaturen eller luftfugtigheden ændrer sig, og ellers med nogle timers mellemrum. Serveren aflæser den hvert kvarter."
+      />
+    </>
+  );
+}
+
 export function PropertyDetail({ id }: { id: string }) {
   const [mode, setMode] = useState<Mode>('month');
   const [to, setTo] = useState(() => addDays(today(), -1));
@@ -85,6 +120,10 @@ export function PropertyDetail({ id }: { id: string }) {
   const heatpumpOn = features.data?.heatpump ?? false;
   const heatpump = useLoad(() => (heatpumpOn ? api.heatpump() : Promise.resolve(null)), `heatpump|${heatpumpOn}`);
   const devices = heatpump.data?.devices.filter((d) => d.propertyId === id) ?? [];
+  const roomSensorOn = features.data?.roomSensor ?? false;
+  const roomSensors = useLoad(() => (roomSensorOn ? api.roomSensors() : Promise.resolve(null)), `roomsensors|${roomSensorOn}`);
+  const sensors = roomSensors.data?.sensors.filter((s) => s.propertyId === id) ?? [];
+  const sensorError = roomSensors.data?.lastError ? codeText(roomSensors.data.lastError) : null;
   const property = properties.data?.find((p) => p.id === id);
 
   // The overview shows one property at a time: the way back leads to this one.
@@ -133,6 +172,7 @@ export function PropertyDetail({ id }: { id: string }) {
       </div>
 
       {devices.map((d) => <HeatPumpCard key={d.id} device={d} />)}
+      {sensors.map((s) => <RoomSensorCard key={s.id} sensor={s} error={sensorError} />)}
 
       <div className="controls">
         <div className="segmented" role="group" aria-label="Periode">

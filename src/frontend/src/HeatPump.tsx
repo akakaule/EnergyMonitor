@@ -14,10 +14,7 @@ import {
   LIST_PROPERTIES,
   measurements,
   modeCapabilities,
-  normalizeHistory,
-  rangeLabel,
   stepTemperature,
-  tableRows,
   temperatureOptions,
   temperatureUnit,
   timerDate,
@@ -25,10 +22,9 @@ import {
   type ListProperty,
   type Pod,
 } from './sensibo';
-import { LineChart, pointTime } from './LineChart';
+import { ReadingHistory } from './ReadingHistory';
 
 const REFRESH_MS = 60_000;
-const HISTORY_REFRESH_MS = 10 * 60_000;
 const TEMPERATURE_DEBOUNCE_MS = 800;
 const TIMER_MINUTES = [15, 30, 60, 120, 240, 480];
 const DEVICE_KEY = 'energymonitor.heatpump.device';
@@ -440,86 +436,19 @@ export function HeatPump({ me }: { me: Me }) {
 }
 
 function HeatPumpHistory({ deviceId, unit, recordedSince }: { deviceId: string; unit: string; recordedSince: string | null }) {
-  const ranges = historyRanges(recordedSince !== null);
-  const [chosen, setChosen] = useState(1);
-  const days = ranges.includes(chosen) ? chosen : 1;
   // Sensibo keeps 24 hours; longer ranges come from what the server recorded.
-  const history = useLoad(
-    async () => ({
-      days,
-      history: normalizeHistory(days === 1 ? await api.liveHistory(deviceId) : await api.heatpumpHistory(deviceId, days)),
-    }),
-    `heatpump-history|${deviceId}|${days}`,
-  );
-  usePolling(history.reload, HISTORY_REFRESH_MS);
-  const [hover, setHover] = useState<number | null>(null);
-  const [table, setTable] = useState(false);
-
-  const loaded = history.data;
-  const shownDays = loaded?.days ?? days;
-  const temperature = (loaded?.history.temperature ?? []).map((p) => ({ ...p, value: convertTemperature(p.value, unit) }));
-  const humidityPoints = loaded?.history.humidity ?? [];
-  const empty = loaded !== null && temperature.length === 0 && humidityPoints.length === 0;
-
   return (
-    <section className="card">
-      <div className="chart-head">
-        <h2>Historik</h2>
-        {ranges.length > 1 && (
-          <div className="segmented" role="group" aria-label="Periode">
-            {ranges.map((d) => (
-              <button key={d} type="button" className={d === days ? 'on' : ''} aria-pressed={d === days} onClick={() => setChosen(d)}>
-                {rangeLabel(d)}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      <p className="muted small">
-        {recordedSince
+    <ReadingHistory
+      cacheKey={`heatpump-history|${deviceId}|${recordedSince !== null}`}
+      load={(days) => (days === 1 ? api.liveHistory(deviceId) : api.heatpumpHistory(deviceId, days))}
+      ranges={historyRanges(recordedSince !== null)}
+      convert={(c) => convertTemperature(c, unit)}
+      formatTemperature={(v) => degrees(v, unit)}
+      note={
+        recordedSince
           ? `Serveren har registreret målinger siden ${fullDate(new Date(recordedSince).getTime())}.`
-          : 'Sensibo gemmer kun det seneste døgn. Længere perioder kan vises, når serveren har registreret målinger.'}
-      </p>
-      {history.error && <ErrorNote message={history.error} onRetry={history.reload} />}
-      {!loaded && !history.error && <p className="muted">Henter…</p>}
-      {empty && <p className="empty">Ingen målinger i perioden.</p>}
-      {loaded && !empty && (
-        <>
-          <div className="line-charts">
-            <LineChart
-              points={temperature}
-              days={shownDays}
-              title="Temperatur"
-              series="temperature"
-              format={(v) => degrees(v, unit)}
-              hoverTime={hover}
-              onHover={setHover}
-            />
-            <LineChart points={humidityPoints} days={shownDays} title="Luftfugtighed" series="humidity" format={humidity} hoverTime={hover} onHover={setHover} />
-          </div>
-          <button type="button" className="link" onClick={() => setTable((t) => !t)}>
-            {table ? 'Skjul tabel' : 'Vis målinger som tabel'}
-          </button>
-          {table && (
-            <div className="table-scroll">
-              <table className="table">
-                <thead>
-                  <tr><th>Tidspunkt</th><th className="num">Temperatur</th><th className="num">Luftfugtighed</th></tr>
-                </thead>
-                <tbody>
-                  {tableRows({ temperature, humidity: humidityPoints }, shownDays).map((row) => (
-                    <tr key={row.time}>
-                      <td>{pointTime(row.time, shownDays)}</td>
-                      <td className="num">{degrees(row.temperature, unit)}</td>
-                      <td className="num">{humidity(row.humidity)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      )}
-    </section>
+          : 'Sensibo gemmer kun det seneste døgn. Længere perioder kan vises, når serveren har registreret målinger.'
+      }
+    />
   );
 }

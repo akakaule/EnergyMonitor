@@ -134,7 +134,7 @@ describe('Settings', () => {
     expect((latitude as HTMLInputElement).value).toBe('55,9321');
     expect((panel.getByLabelText('Længdegrad') as HTMLInputElement).value).toBe('11,6012');
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, { latitude: 55.9321, longitude: 11.6012 }, false));
+    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, { latitude: 55.9321, longitude: 11.6012 }, false, undefined));
 
     fireEvent.change(panel.getByLabelText('Længdegrad'), { target: { value: '' } });
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
@@ -143,7 +143,7 @@ describe('Settings', () => {
 
     fireEvent.change(panel.getByLabelText('Breddegrad'), { target: { value: '' } });
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith('sommerhus', 'Sommerhus', null, true, null, false));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith('sommerhus', 'Sommerhus', null, true, null, false, undefined));
   });
 
   it('marks a property as a holiday home', async () => {
@@ -154,7 +154,23 @@ describe('Settings', () => {
     fireEvent.click(panel.getByRole('switch', { name: 'Fritidsbolig' }));
     fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
 
-    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, null, true));
+    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, null, true, undefined));
+  });
+
+  it('saves a room sensor id when room sensors are on, and offers no field when they are off', async () => {
+    const save = vi.spyOn(api, 'saveProperty').mockResolvedValue(undefined);
+    const { unmount } = render(<Settings me={admin} section="ejendom/sommerhus" />);
+    let panel = within((await screen.findByRole('heading', { level: 2, name: 'Sommerhus' })).closest('section')!);
+    expect(panel.queryByLabelText(/Rumsensor/)).toBeNull();
+    unmount();
+
+    vi.mocked(api.features).mockResolvedValue({ pricing: false, mcp: false, heatpump: false, roomSensor: true });
+    render(<Settings me={admin} section="ejendom/sommerhus" />);
+    panel = within((await screen.findByRole('heading', { level: 2, name: 'Sommerhus' })).closest('section')!);
+    fireEvent.change(await panel.findByLabelText('Rumsensor (Shelly enheds-id)'), { target: { value: ' e4b063f0a1b2 ' } });
+    fireEvent.click(panel.getByRole('button', { name: 'Gem ejendom' }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith('sommerhus', 'Sommerhus', null, true, null, false, 'e4b063f0a1b2'));
   });
 
   it('falls back to Drift for a section that does not exist', async () => {

@@ -77,6 +77,13 @@ describe('scales and gaps', () => {
     expect(segments([])).toEqual([]);
   });
 
+  it('keeps unevenly spaced readings joined when they are closer than the given minimum gap', () => {
+    const minute = 60_000;
+    const points = [0, 15, 30, 45, 165].map((m) => ({ time: m * minute, value: 20 }));
+    expect(segments(points)).toHaveLength(2);
+    expect(segments(points, 3 * 60 * minute)).toHaveLength(1);
+  });
+
   it('finds the nearest reading', () => {
     const points = [0, 10, 20].map((time) => ({ time, value: time }));
     expect(nearestIndex(points, 4)).toBe(0);

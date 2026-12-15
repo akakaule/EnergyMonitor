@@ -318,7 +318,9 @@ export function parsePosition(latitude: string, longitude: string): { latitude: 
   return { latitude: lat, longitude: lon };
 }
 
-function PropertySettings({ property, points, pricing, rulesVersion, hidden, onSaved }: { property: PropertySummary; points: Points; pricing: boolean; rulesVersion: number; hidden: boolean; onSaved: () => void }) {
+function PropertySettings({
+  property, points, pricing, roomSensor, rulesVersion, hidden, onSaved,
+}: { property: PropertySummary; points: Points; pricing: boolean; roomSensor: boolean; rulesVersion: number; hidden: boolean; onSaved: () => void }) {
   // Linking a heat pump adds rules, so the list is fetched again when links change.
   const rules = useLoad(() => api.rules(property.id), `rules|${property.id}|${rulesVersion}`);
   const [name, setName] = useState(property.name);
@@ -327,6 +329,7 @@ function PropertySettings({ property, points, pricing, rulesVersion, hidden, onS
   const [point, setPoint] = useState('');
   const [latitude, setLatitude] = useState(coordinate(property.latitude));
   const [longitude, setLongitude] = useState(coordinate(property.longitude));
+  const [sensor, setSensor] = useState(property.roomSensorId ?? '');
   const [result, busy, run] = useAction();
   const [confirmDelete, setConfirmDelete] = useState(false);
   // A pair copied from a map ("55.9321, 11.6012") pasted into the first field fills both.
@@ -382,6 +385,20 @@ function PropertySettings({ property, points, pricing, rulesVersion, hidden, onS
           Positionen bruges kun til at hente udetemperaturen (Open-Meteo), så forbruget kan sammenlignes med kulden. To decimaler er nok.
           Koordinater kopieret fra et kort kan sættes ind i det første felt. Temperaturen hentes ved næste synkronisering.
         </p>
+        {roomSensor && (
+          <>
+            <div className="fields">
+              <label className="field">
+                Rumsensor (Shelly enheds-id)
+                <input type="text" autoComplete="off" spellCheck={false} maxLength={64} placeholder="e4b063f0a1b2" value={sensor} onChange={(e) => setSensor(e.target.value)} />
+              </label>
+            </div>
+            <p className="hint">
+              En temperatur- og fugtighedssensor fra Shelly, f.eks. en H&amp;T. Id’et står i Shelly-appen under enhedens Indstillinger → Enhedsinformation → Enheds-id.
+              Sensoren aflæses gennem Shelly Cloud hvert kvarter og vises med en graf under ejendommen. Tomt felt fjerner sensoren.
+            </p>
+          </>
+        )}
         {point !== '' && property.hasMeteringPoint && (
           <p className="note note-warn">Når målepunktet skiftes, slettes ejendommens hidtidige forbrugsdata og alarmer, og historikken hentes igen.</p>
         )}
@@ -402,7 +419,7 @@ function PropertySettings({ property, points, pricing, rulesVersion, hidden, onS
             className="button"
             disabled={busy}
             onClick={async () => {
-              if (await run(() => api.saveProperty(property.id, name, point || null, monitoring, parsePosition(latitude, longitude), holidayHome), 'Gemt.')) {
+              if (await run(() => api.saveProperty(property.id, name, point || null, monitoring, parsePosition(latitude, longitude), holidayHome, roomSensor ? sensor.trim() : undefined), 'Gemt.')) {
                 setPoint('');
                 onSaved();
               }
@@ -807,6 +824,7 @@ export function Settings({ me, section }: { me: Me; section?: string }) {
                   property={p}
                   points={points}
                   pricing={features.data?.pricing ?? false}
+                  roomSensor={features.data?.roomSensor ?? false}
                   rulesVersion={linksSaved}
                   hidden={active !== propertySection(p.id)}
                   onSaved={properties.reload}

@@ -77,9 +77,9 @@ public sealed class AppFactory : WebApplicationFactory<Program>
 
     private readonly WebApplication _fake;
 
-    public AppFactory(ITableBackend? backend = null, FakeState? fake = null, FakeTimeProvider? time = null, bool pricing = false, bool mcp = false, bool local = false, bool heatpump = false)
+    public AppFactory(ITableBackend? backend = null, FakeState? fake = null, FakeTimeProvider? time = null, bool pricing = false, bool mcp = false, bool local = false, bool heatpump = false, bool roomSensors = false)
     {
-        Pricing = pricing; Mcp = mcp; Local = local; HeatPump = heatpump;
+        Pricing = pricing; Mcp = mcp; Local = local; HeatPump = heatpump; RoomSensors = roomSensors;
         Backend = backend ?? new InMemoryTableBackend();
         Time = time ?? new FakeTimeProvider(Start);
         Fake = fake ?? new FakeState();
@@ -97,6 +97,7 @@ public sealed class AppFactory : WebApplicationFactory<Program>
     private bool Pricing { get; }
     private bool Mcp { get; }
     private bool HeatPump { get; }
+    private bool RoomSensors { get; }
 
     /// <summary>Runs as on the private Linux machine: Production environment, no sign-in, no OAuth for MCP.</summary>
     private bool Local { get; }
@@ -149,6 +150,9 @@ public sealed class AppFactory : WebApplicationFactory<Program>
         builder.UseSetting("Sensibo:Enabled", HeatPump.ToString());
         builder.UseSetting("Sensibo:BaseUrl", "http://fake/sensibo/api/v2/");
         builder.UseSetting("Sensibo:ApiKey", FakeSensibo.ApiKey);
+        builder.UseSetting("Shelly:Enabled", RoomSensors.ToString());
+        builder.UseSetting("Shelly:ServerUri", "http://fake/shelly");
+        builder.UseSetting("Shelly:AuthKey", FakeShelly.AuthKey);
 
         builder.ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Trace).AddProvider(Logs));
         builder.ConfigureTestServices(services =>
@@ -164,6 +168,7 @@ public sealed class AppFactory : WebApplicationFactory<Program>
             services.AddHttpClient(EnergyMonitor.Web.Weather.OpenMeteoClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => _fake.GetTestServer().CreateHandler());
             services.AddHttpClient("spotprices").ConfigurePrimaryHttpMessageHandler(() => _fake.GetTestServer().CreateHandler());
             services.AddHttpClient(SensiboClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => _fake.GetTestServer().CreateHandler());
+            services.AddHttpClient(EnergyMonitor.Web.RoomSensors.ShellyClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => _fake.GetTestServer().CreateHandler());
         });
     }
 

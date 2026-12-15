@@ -61,6 +61,8 @@ public sealed class FakeState
 
     public FakeSensibo Sensibo { get; } = new();
 
+    public FakeShelly Shelly { get; } = new();
+
     /// <summary>Local hour from which tomorrow's day-ahead prices are published. Later days never are.</summary>
     public int SpotPublishHour { get; set; } = 13;
 
@@ -112,6 +114,7 @@ public sealed class FakeState
             SpotNegativeDays.Clear();
             WeatherDown = false;
             Sensibo.Reset();
+            Shelly.Reset();
         }
     }
 
@@ -193,6 +196,9 @@ public sealed class FakeState
                     return true;
                 case "sensibo-key-rejected":
                     Sensibo.KeyRejected = true;
+                    return true;
+                case "shelly-down":
+                    Shelly.Down = true;
                     return true;
                 default:
                     return false;
@@ -381,6 +387,7 @@ public static class FakeUpstreamsApp
         }));
 
         app.MapFakeSensibo();
+        app.MapFakeShelly();
 
         app.MapPost("/control/scenario/{name}", (string name, FakeState state) =>
             state.ApplyScenario(name) ? Results.Ok(new { applied = name }) : Results.NotFound());
@@ -388,7 +395,7 @@ public static class FakeUpstreamsApp
         app.MapGet("/control/telegram", (FakeState state) => state.Locked(() =>
             Results.Json(state.TelegramMessages.Select(m => new { chatId = m.ChatId, text = m.Text }).ToArray())));
 
-        app.MapGet("/", () => "Fake Eloverblik + Telegram + Sensibo. POST /control/scenario/{normal|low|low2|high|missing|partial|outage|token-expired|telegram-down|telegram-up|heating|weather-down|cold|cooling|offline|sensibo-down|sensibo-key-rejected}, GET /control/telegram");
+        app.MapGet("/", () => "Fake Eloverblik + Telegram + Sensibo + Shelly. POST /control/scenario/{normal|low|low2|high|missing|partial|outage|token-expired|telegram-down|telegram-up|heating|weather-down|cold|cooling|offline|sensibo-down|sensibo-key-rejected|shelly-down}, GET /control/telegram");
     }
 
     private static string? Bearer(HttpRequest request)

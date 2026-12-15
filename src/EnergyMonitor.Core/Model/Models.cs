@@ -26,6 +26,12 @@ public sealed record Property(
     /// <see cref="Visit"/> are left out of the consumption alarms and the baseline.
     /// </summary>
     public bool IsHolidayHome { get; init; }
+
+    /// <summary>
+    /// The device id of a Shelly temperature and humidity sensor in the property (such as an H&amp;T), read
+    /// through Shelly Cloud. Only recorded and charted: no alarm uses it.
+    /// </summary>
+    public string? RoomSensorId { get; init; }
 }
 
 /// <summary>

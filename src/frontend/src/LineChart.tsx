@@ -65,14 +65,15 @@ export function pointTime(ms: number, days: number): string {
 
 /**
  * Splits the readings where they stop for a while (device offline, server down), so the line never
- * invents values across missing data. A gap is more than three times the usual spacing.
+ * invents values across missing data. A gap is more than three times the usual spacing, and at least
+ * `minGapMs`: a sensor that only reports on change spaces its readings unevenly without missing any.
  */
-export function segments(points: Point[]): Point[][] {
+export function segments(points: Point[], minGapMs = 0): Point[][] {
   const intervals = points
     .slice(1)
     .map((point, i) => point.time - points[i].time)
     .sort((a, b) => a - b);
-  const maxGap = 3 * (intervals[Math.floor(intervals.length / 2)] ?? 0);
+  const maxGap = Math.max(minGapMs, 3 * (intervals[Math.floor(intervals.length / 2)] ?? 0));
   const result: Point[][] = [];
   points.forEach((point, i) => {
     if (i === 0 || point.time - points[i - 1].time > maxGap) result.push([]);
@@ -103,11 +104,13 @@ interface Props {
   hoverTime: number | null;
   onHover: (time: number | null) => void;
   height?: number;
+  /** Readings closer than this are always joined by the line. */
+  minGapMs?: number;
 }
 
 const KEY_STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
 
-export function LineChart({ points, days, title, series, format, hoverTime, onHover, height = 150 }: Props) {
+export function LineChart({ points, days, title, series, format, hoverTime, onHover, height = 150, minGapMs = 0 }: Props) {
   const [ref, width] = useWidth<HTMLElement>(320, 240);
   const latest = points.length > 0 ? points[points.length - 1] : null;
 
@@ -189,7 +192,7 @@ export function LineChart({ points, days, title, series, format, hoverTime, onHo
             </text>
           ))}
 
-        {segments(points).map((segment) => {
+        {segments(points, minGapMs).map((segment) => {
           const first = segment[0];
           const last = segment[segment.length - 1];
           if (segment.length === 1) {

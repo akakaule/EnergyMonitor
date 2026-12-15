@@ -46,7 +46,8 @@ public sealed record PropertyDto(
     VisitDto? Visit,
     bool LatestDuringVisit,
     TemperatureDto? Indoor,
-    TemperatureDto? Outdoor);
+    TemperatureDto? Outdoor,
+    string? RoomSensorId);
 
 /// <summary>The visit going on now.</summary>
 public sealed record VisitDto(DateTimeOffset StartedAtUtc);
@@ -83,8 +84,10 @@ public sealed record RuleDto(string Id, string Type, bool Enabled, RuleParams Pa
 public sealed record RuleUpdate(bool Enabled, RuleParams Params);
 
 /// <summary>The position is both coordinates or neither; neither removes it.
-/// <see cref="IsHolidayHome"/> is optional: a client that does not send it leaves it as it is.</summary>
-public sealed record PropertyUpdate(string Name, string? MeteringPointId, bool MonitoringEnabled, double? Latitude = null, double? Longitude = null, bool? IsHolidayHome = null);
+/// <see cref="IsHolidayHome"/> and <see cref="RoomSensorId"/> are optional: a client that does not send them
+/// leaves them as they are. An empty <see cref="RoomSensorId"/> removes the room sensor.</summary>
+public sealed record PropertyUpdate(
+    string Name, string? MeteringPointId, bool MonitoringEnabled, double? Latitude = null, double? Longitude = null, bool? IsHolidayHome = null, string? RoomSensorId = null);
 
 /// <summary><see cref="TomorrowPricesEnabled"/> is optional: a client that does not send it leaves it on.</summary>
 public sealed record NotificationSettingsDto(bool DailyReportEnabled, IReadOnlyList<string> Recipients, bool? TomorrowPricesEnabled = null);
@@ -422,6 +425,7 @@ public static partial class Endpoints
                     Latitude = update.Latitude,
                     Longitude = update.Longitude,
                     IsHolidayHome = update.IsHolidayHome ?? false,
+                    RoomSensorId = RoomSensor(update.RoomSensorId, null),
                 }, ct);
             return Results.Created($"/api/properties/{id}", new { id });
         });
@@ -468,6 +472,7 @@ public static partial class Endpoints
                 {
                     Name = update.Name.Trim(), MeteringPointId = meteringPoint, MonitoringEnabled = update.MonitoringEnabled,
                     Latitude = update.Latitude, Longitude = update.Longitude, IsHolidayHome = holidayHome,
+                    RoomSensorId = RoomSensor(update.RoomSensorId, property.RoomSensorId),
                 }, ct);
             return Results.NoContent();
         });
@@ -533,7 +538,12 @@ public static partial class Endpoints
         : (update.Latitude is null) != (update.Longitude is null) || update.Latitude is < -90 or > 90 || update.Longitude is < -180 or > 180
             || update.Latitude is { } latitude && !double.IsFinite(latitude) || update.Longitude is { } longitude && !double.IsFinite(longitude)
             ? Results.BadRequest(new { error = "invalid_location" })
+        : !string.IsNullOrWhiteSpace(update.RoomSensorId) && !RoomSensorRegex().IsMatch(update.RoomSensorId.Trim()) ? Results.BadRequest(new { error = "invalid_room_sensor" })
         : null;
+
+    /// <summary>The room sensor after an update: unchanged when not sent, none when sent empty.</summary>
+    private static string? RoomSensor(string? sent, string? current) =>
+        sent is null ? current : string.IsNullOrWhiteSpace(sent) ? null : sent.Trim();
 
     private static string Slug(string name)
     {
@@ -574,7 +584,8 @@ public static partial class Endpoints
         s.CurrentVisit is { } visit ? new VisitDto(visit.StartedAtUtc) : null,
         s.LatestDuringVisit,
         indoor,
-        outdoor);
+        outdoor,
+        s.Property.RoomSensorId);
 
     private static AlertDto ToDto(AlertEvent e, string propertyName) => new(
         e.Id, e.PropertyId, propertyName, e.RuleType.ToString(), e.Severity.ToString(), e.State.ToString(),
@@ -592,6 +603,10 @@ public static partial class Endpoints
 
     [GeneratedRegex("^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$")]
     private static partial Regex ChatIdRegex();
+
+    /// <summary>A Shelly device id, as the Shelly app shows it under Device Information (e.g. <c>e4b063f0a1b2</c>).</summary>
+    [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
+    private static partial Regex RoomSensorRegex();
 
     [GeneratedRegex("[^a-z0-9]+")]
     private static partial Regex SlugRegex();

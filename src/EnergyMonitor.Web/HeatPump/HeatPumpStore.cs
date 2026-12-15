@@ -19,14 +19,17 @@ public sealed record SeriesPoint(DateTimeOffset Time, double Value);
 
 public sealed record HeatPumpHistory(IReadOnlyList<SeriesPoint> Temperature, IReadOnlyList<SeriesPoint> Humidity);
 
+/// <summary>Recorded heat pump readings, in the <c>heatpump</c> table.</summary>
+public sealed class HeatPumpStore(ITableBackend tables) : ReadingStore(tables, "heatpump");
+
 /// <summary>
-/// Recorded heat pump readings: partition <c>{device}|{yyyyMM}</c>, row <c>{yyyyMMddHH}</c> (UTC), one row
-/// per hour holding that hour's readings (Sensibo gives about 40). A year is about 8,800 rows per device.
-/// Re-recording the same readings replaces them, so every collection can re-read Sensibo's whole 24 hours.
+/// Recorded temperature and humidity readings of one kind of device, in <paramref name="table"/>: partition
+/// <c>{device}|{yyyyMM}</c>, row <c>{yyyyMMddHH}</c> (UTC), one row per hour holding that hour's readings
+/// (Sensibo gives about 40). A year is about 8,800 rows per device. Re-recording the same readings replaces
+/// them, so every collection can re-read Sensibo's whole 24 hours.
 /// </summary>
-public sealed class HeatPumpStore(ITableBackend tables)
+public class ReadingStore(ITableBackend tables, string table)
 {
-    private const string Table = "heatpump";
 
     /// <summary>Long ranges are averaged into about this many points, so a chart stays light.</summary>
     public const int TargetPoints = 720;
@@ -48,7 +51,7 @@ public sealed class HeatPumpStore(ITableBackend tables)
             var hours = partition.GroupBy(p => HourOf(p.Time)).ToList();
             var from = hours.Min(h => h.Key);
             var to = hours.Max(h => h.Key).AddHours(1);
-            var stored = (await tables.QueryAsync(Table, partition.Key, Rk(from), Rk(to), null, ct)).ToDictionary(r => r.Rk);
+            var stored = (await tables.QueryAsync(table, partition.Key, Rk(from), Rk(to), null, ct)).ToDictionary(r => r.Rk);
 
             var rows = new List<Row>();
             foreach (var hour in hours)
@@ -66,7 +69,7 @@ public sealed class HeatPumpStore(ITableBackend tables)
                 rows.Add(new Row(partition.Key, Rk(hour.Key), StoreJson.Write(new HeatPumpHour([.. merged.Values.OrderBy(p => p.Time)]))));
             }
 
-            await tables.UpsertAsync(Table, rows, ct);
+            await tables.UpsertAsync(table, rows, ct);
         }
     }
 
@@ -81,7 +84,7 @@ public sealed class HeatPumpStore(ITableBackend tables)
         var firstHour = HourOf(from);
         for (var month = new DateTime(firstHour.Year, firstHour.Month, 1, 0, 0, 0, DateTimeKind.Utc); month < toUtc.UtcDateTime; month = month.AddMonths(1))
         {
-            var rows = await tables.QueryAsync(Table, Pk(deviceId, month), Rk(firstHour), Rk(HourOf(to).AddHours(1)), null, ct);
+            var rows = await tables.QueryAsync(table, Pk(deviceId, month), Rk(firstHour), Rk(HourOf(to).AddHours(1)), null, ct);
             foreach (var point in rows.SelectMany(r => StoreJson.Read<HeatPumpHour>(r).Points).Where(p => p.Time >= from && p.Time < to))
             {
                 var key = point.Time / bucket * bucket;
@@ -119,7 +122,7 @@ public sealed class HeatPumpStore(ITableBackend tables)
         var first = HourOf(fromUtc.ToUnixTimeSeconds());
         for (var month = new DateTime(first.Year, first.Month, 1, 0, 0, 0, DateTimeKind.Utc); month < toUtc.UtcDateTime; month = month.AddMonths(1))
         {
-            foreach (var row in await tables.QueryAsync(Table, Pk(deviceId, month), Rk(first), Rk(HourOf(toUtc.ToUnixTimeSeconds())), null, ct))
+            foreach (var row in await tables.QueryAsync(table, Pk(deviceId, month), Rk(first), Rk(HourOf(toUtc.ToUnixTimeSeconds())), null, ct))
             {
                 var readings = StoreJson.Read<HeatPumpHour>(row).Points.Where(p => p.Temperature is not null).ToArray();
                 if (readings.Length > 0)

@@ -1,6 +1,6 @@
 # Energy Monitor
 
-Private monitoring of electricity consumption for a home and a summer house. It imports consumption from Energinet's [Eloverblik Customer API](https://api.eloverblik.dk/CustomerApi/index.html), shows it in a mobile-friendly dashboard (installable as a PWA), sends a daily status report on Telegram, and raises alarms when a day's consumption is unusually low or high, when data stops arriving, or when the data source fails. With electricity prices enabled it shows what a kWh costs hour by hour today and tomorrow, and when it is cheapest (see [Hourly prices](#hourly-prices-today-and-tomorrow)). With a position on a property it fetches the outdoor temperature and shows how much of the consumption the cold explains (see [Consumption and outdoor temperature](#consumption-and-outdoor-temperature)). It also monitors and controls the summer house's heat pump through [Sensibo](https://sensibo.github.io/), records its temperature history, and raises an alarm when the house gets too cold or cools fast although the pump is heating (see [Heat pump](#heat-pump-sensibo)).
+Private monitoring of electricity consumption for a home and a summer house. It imports consumption from Energinet's [Eloverblik Customer API](https://api.eloverblik.dk/CustomerApi/index.html), shows it in a mobile-friendly dashboard (installable as a PWA), sends a daily status report on Telegram, and raises alarms when a day's consumption is unusually low or high, when data stops arriving, or when the data source fails. With electricity prices enabled it shows what a kWh costs hour by hour today and tomorrow, and when it is cheapest (see [Hourly prices](#hourly-prices-today-and-tomorrow)). With a position on a property it fetches the outdoor temperature and shows how much of the consumption the cold explains (see [Consumption and outdoor temperature](#consumption-and-outdoor-temperature)). It also monitors and controls the summer house's heat pump through [Sensibo](https://sensibo.github.io/), records its temperature history, and raises an alarm when the house gets too cold or cools fast although the pump is heating (see [Heat pump](#heat-pump-sensibo)). A Shelly room sensor can add a temperature and humidity chart to a property (see [Room sensors](#room-sensors-shelly)).
 
 This is the v1 of `energy-monitor-mvp-spec.md`. The user interface and all messages are in Danish; times are `Europe/Copenhagen`.
 
@@ -63,7 +63,7 @@ cd src/frontend && npm ci && npm run build && cd ../..   # builds the PWA into t
 aspire run                                               # or: dotnet run --project src/EnergyMonitor.AppHost
 ```
 
-Open <http://localhost:5090>. Locally you are signed in as `dev@local` (admin) and the app talks to the fake Eloverblik, Telegram, Sensibo and weather service at <http://localhost:5099>. Under **Indstillinger**: *Hent målepunkter*, create *Hjem* and *Sommerhus*, then *Synkronisér nu*.
+Open <http://localhost:5090>. Locally you are signed in as `dev@local` (admin) and the app talks to the fake Eloverblik, Telegram, Sensibo, Shelly Cloud and weather service at <http://localhost:5099>. The fake Shelly knows one room sensor, `e4b063f0a1b2`: enter it under Indstillinger → Sommerhus. Under **Indstillinger**: *Hent målepunkter*, create *Hjem* and *Sommerhus*, then *Synkronisér nu*.
 
 Try the scenarios (then press *Synkronisér nu*):
 
@@ -78,6 +78,7 @@ curl -X POST http://localhost:5099/control/scenario/cold           # heat pump: 
 curl -X POST http://localhost:5099/control/scenario/cooling        # heat pump: on heat at 16 °C, but cooled from 16 to 12 °C in 4 hours (drop alarm)
 curl -X POST http://localhost:5099/control/scenario/offline        # heat pump: lost its connection 3 hours ago
 curl -X POST http://localhost:5099/control/scenario/sensibo-down   # Sensibo answers 503
+curl -X POST http://localhost:5099/control/scenario/shelly-down    # Shelly Cloud answers 503
 curl -X POST http://localhost:5099/control/scenario/normal         # reset
 curl http://localhost:5099/control/telegram                        # the messages "sent" so far
 ```
@@ -111,6 +112,8 @@ The pipeline tests run the real application in-process with a controllable clock
 | `Telegram:BotToken` | Bot token from BotFather | Key Vault secret `Telegram--BotToken` |
 | `Sensibo:ApiKey` | API key from <https://home.sensibo.com/me/api> | Key Vault secret `Sensibo--ApiKey` |
 | `Sensibo:Enabled`, `Sensibo:IntervalMinutes` | The heat pump module (default off) and how often it is recorded (default 15) | App settings / `.env` |
+| `Shelly:AuthKey` | Shelly Cloud authorization key, from the Shelly app (User settings → Authorization cloud key) | Key Vault secret `Shelly--AuthKey` |
+| `Shelly:Enabled`, `Shelly:ServerUri`, `Shelly:IntervalMinutes` | Room sensors (default off), the account's Shelly Cloud server shown next to the key, and how often they are read (default 15) | App settings / `.env` |
 | `Auth:ClientSecret` | Client secret of the sign-in app registration | Key Vault secret `Auth--ClientSecret` |
 | `Auth:Authority`, `Auth:ClientId` | OIDC provider (Entra ID or any standard OIDC) | Bicep parameters |
 | `Auth:Users:n:Subject` / `:Role` | Allowlist. Subject is an e-mail address the provider reports as verified (Google), or the user's `sub` or object id (`oid`, Entra ID). The sign-in name (`preferred_username`) is not accepted: it can change, and with self sign-up it can be chosen. Role is `admin` or `viewer` | Bicep parameter `users` |
@@ -126,7 +129,7 @@ The pipeline tests run the real application in-process with a controllable clock
 | `Auth:Mode` | `Oidc` (default), `None` (no sign-in; private network only, and `AllowedHosts` must then list the app's host names: the app refuses to start with `*`) or `Development` (local runs) | App settings |
 | `Storage:Mode`, `Storage:Path` | `Tables` (default, Azure Table Storage/Azurite), `Sqlite` with a file path, or `InMemory` | App settings |
 
-Secrets exist only in Key Vault (or local user secrets). They are never sent to the browser, never part of an API response, and are kept out of logs: metering point ids are logged as their last four digits, and Telegram and Sensibo requests (whose URLs contain the bot token and API key) are excluded from HTTP logging, with the query redacted from traces. Tests assert this on captured log output.
+Secrets exist only in Key Vault (or local user secrets). They are never sent to the browser, never part of an API response, and are kept out of logs: metering point ids are logged as their last four digits, and Telegram, Sensibo and Shelly Cloud requests (whose URLs contain the bot token and keys) are excluded from HTTP logging, with the query redacted from traces. Tests assert this on captured log output.
 
 ### Eloverblik token
 
@@ -185,6 +188,7 @@ sudo tailscale serve --bg 8080             # https://<machine>.<tailnet>.ts.net
 - **Token renewed** in the vault: run `scripts/pull-secrets.sh` again (it keeps the other settings in `.env`), then `docker compose up -d`. Without `az` on the machine, run the script on one that has it and send the file over the tailnet: `tailscale file cp .env <machine>:`.
 - **Logs**: `docker compose logs -f`.
 - **Heat pump**: put the key in the vault (`az keyvault secret set --vault-name <vault> --name Sensibo--ApiKey --value "<key>"`), run `scripts/pull-secrets.sh`, set `Sensibo__Enabled=true` in `.env`, `docker compose up -d`, then link the heat pump to Sommerhus under Indstillinger → Varmepumpe.
+- **Room sensor (Shelly)**: put the key in the vault (`az keyvault secret set --vault-name <vault> --name Shelly--AuthKey --value "<key>"`) and run `scripts/pull-secrets.sh`, or put it in `.env` as `Shelly__AuthKey`. Set `Shelly__Enabled=true` and `Shelly__ServerUri=<server from the Shelly app>` in `.env`, `docker compose up -d`, then enter the sensor's device id under Indstillinger → Sommerhus.
 - **MCP from Claude Code** on a machine in the tailnet: set `Mcp__Enabled=true` in `.env`, restart, then `claude mcp add --transport http energy-monitor https://<machine>.<tailnet>.ts.net/mcp`. Claude.ai connectors cannot reach a tailnet.
 
 **Moving data off Azure Table Storage** (one time): with `az login` and the *Storage Table Data Reader* role on the account, run
@@ -279,6 +283,17 @@ The summer house's heat pump is a module of its own, on with `Sensibo:Enabled` a
 - **The key stays on the server.** The browser calls `/api/heatpump/sensibo/…`, a fixed allowlist of the Sensibo endpoints the page uses (`users/me/pods`, `pods/{id}`, `acStates`, `historicalMeasurements`, `smartmode`, `timer`) and of their query (`fields` with the device fields the page shows, `days`); the server adds the key. Reads need the viewer role and changes the admin role, so with `Auth:Mode=None` everyone on the tailnet can control the heat pump. Sensibo errors come back as codes (`sensibo_key_rejected`, `sensibo_rate_limited`, …), never as a 401.
 - Requests are gzip-compressed, which Sensibo rewards with a higher rate limit, and there are no automatic retries.
 - **MCP** gets one read-only tool, `get_heatpump_status`. There are deliberately no tools that change the heat pump.
+
+## Room sensors (Shelly)
+
+A temperature and humidity sensor from Shelly, such as the H&T Gen3, can be added to a property. It is only recorded and charted: no alarm, report line or MCP tool uses it. On with `Shelly:Enabled`, `Shelly:ServerUri` and `Shelly:AuthKey`.
+
+- **Reading**: every 15 minutes the scheduler asks the Shelly Cloud Control API (`POST /v2/devices/api/get`, one request for up to 10 sensors) for the latest status of each property's sensor. The app only calls out, so the sensor can be on any network, and nothing has to reach the tailnet. The cloud keeps only the latest reading, so the app builds the history from what it collects.
+- **The time of a reading** is the sensor's clock when it last reported (`sys.unixtime` in its stored status), not the time it was read. A battery sensor sleeps between reports and wakes when the temperature or humidity changes, otherwise every few hours, so one report read several times is recorded once. A sensor reporting more often than every 15 minutes is recorded at most once each 15 minutes.
+- **Setup**: in the Shelly app, *User settings → Authorization cloud key* gives the key and the server (such as `shelly-103-eu.shelly.cloud`); the key changes when the account's password is changed. Put the key in Key Vault as `Shelly--AuthKey` (or in `.env` as `Shelly__AuthKey`), set `Shelly__Enabled=true` and `Shelly__ServerUri` in `.env`, and `docker compose up -d`. Then, under Indstillinger → the property, enter the sensor's device id from the Shelly app (*the device → Settings → Device information → Device ID*).
+- **The property's page** gets a card with the latest temperature, humidity, battery and when it was measured, and a history for the last day, week, month and year. A failed reading is shown on the card as a code (`shelly_key_rejected`, …). It raises no alarm and sends no message.
+- **The key stays on the server.** It goes in the request's query string, as the cloud requires, so the client writes no request logs, and traces redact the query.
+- Not verified against the live Shelly Cloud: the response handling follows the API documentation, which shows no sample answer for an H&T. If the cloud stores no clock for the sensor, the time a reading was collected is used instead.
 
 ## Consumption and outdoor temperature
 
