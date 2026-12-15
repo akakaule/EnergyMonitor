@@ -10,6 +10,7 @@ using EnergyMonitor.Web.Auth;
 using EnergyMonitor.Web.Eloverblik;
 using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Jobs;
+using EnergyMonitor.Web.RoomSensors;
 using EnergyMonitor.Web.Storage;
 using Microsoft.Extensions.Options;
 
@@ -47,14 +48,17 @@ public sealed record PropertyDto(
     bool LatestDuringVisit,
     TemperatureDto? Indoor,
     TemperatureDto? Outdoor,
-    string? RoomSensorId);
+    string? RoomSensorId,
+    TemperatureDto? Room);
 
 /// <summary>The visit going on now.</summary>
 public sealed record VisitDto(DateTimeOffset StartedAtUtc);
 
 /// <summary>
 /// A temperature and when it was measured. Indoor comes from the linked heat pump (every 15 minutes) and
-/// may be offline; outdoor is the latest finished hour from the weather service, fetched with each sync.
+/// may be offline; outdoor is the latest finished hour from the weather service, fetched with each sync;
+/// room is the room sensor's latest report, which a battery sensor sends only when the room changes or
+/// every few hours.
 /// </summary>
 public sealed record TemperatureDto(double Celsius, DateTimeOffset MeasuredAtUtc, double? Humidity = null, bool Online = true);
 
@@ -111,10 +115,12 @@ public static partial class Endpoints
 
         api.MapGet("/properties", async (
             IPropertyStore properties, SummaryService summaries, HeatPumpStateService heatPumps, IOptionsMonitor<SensiboOptions> sensibo,
+            RoomSensorStateService roomSensors, IOptionsMonitor<ShellyOptions> shelly,
             EnergyMonitor.Web.Weather.WeatherStore weather, TimeProvider time, CancellationToken ct) =>
         {
             var lastSync = (await summaries.LastSuccessfulSyncAsync(ct))?.FinishedAtUtc;
             var readings = sensibo.CurrentValue.Enabled ? await heatPumps.LinkedReadingsAsync(ct) : new Dictionary<string, HeatPumpReading>();
+            var rooms = shelly.CurrentValue.Enabled ? (await roomSensors.GetStatusAsync(ct)).Sensors : [];
             var now = time.GetUtcNow();
             var list = new List<PropertyDto>();
             foreach (var property in await properties.ListAsync(ct))
@@ -133,7 +139,12 @@ public static partial class Endpoints
                     outdoor = new TemperatureDto(latest.Value, latest.Key);
                 }
 
-                list.Add(ToDto(summary, days, lastSync, indoor, outdoor));
+                var room = property.RoomSensorId is { } sensorId
+                    && rooms.FirstOrDefault(s => s.DeviceId == sensorId) is { TemperatureC: { } rc, MeasuredAtUtc: { } rat } roomReading
+                    ? new TemperatureDto(rc, rat, roomReading.Humidity)
+                    : null;
+
+                list.Add(ToDto(summary, days, lastSync, indoor, outdoor, room));
             }
 
             return Results.Ok(list);
@@ -557,7 +568,7 @@ public static partial class Endpoints
     private static DayValueDto ToDto(DailyConsumption d) =>
         new(d.LocalDate, d.KWh, d.Quality.ToString(), d.ExpectedIntervals, d.ReceivedIntervals);
 
-    private static PropertyDto ToDto(PropertySummary s, IReadOnlyList<DailyConsumption> days, DateTimeOffset? lastSync, TemperatureDto? indoor, TemperatureDto? outdoor) => new(
+    private static PropertyDto ToDto(PropertySummary s, IReadOnlyList<DailyConsumption> days, DateTimeOffset? lastSync, TemperatureDto? indoor, TemperatureDto? outdoor, TemperatureDto? room) => new(
         s.Property.Id,
         s.Property.Name,
         s.Property.MonitoringEnabled,
@@ -585,7 +596,8 @@ public static partial class Endpoints
         s.LatestDuringVisit,
         indoor,
         outdoor,
-        s.Property.RoomSensorId);
+        s.Property.RoomSensorId,
+        room);
 
     private static AlertDto ToDto(AlertEvent e, string propertyName) => new(
         e.Id, e.PropertyId, propertyName, e.RuleType.ToString(), e.Severity.ToString(), e.State.ToString(),

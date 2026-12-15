@@ -55,6 +55,8 @@ export interface PropertySummary {
   outdoor?: Temperature | null;
   /** The Shelly device id of a room sensor in the property, read through Shelly Cloud. */
   roomSensorId?: string | null;
+  /** The room sensor's latest report; a battery sensor reports on change or every few hours. */
+  room?: Temperature | null;
 }
 
 export interface Visit {

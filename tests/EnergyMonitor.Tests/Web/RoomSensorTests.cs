@@ -84,6 +84,23 @@ public class RoomSensorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Overview_ShowsTheRoomSensorsLatestReading_OnlyForItsProperty()
+    {
+        (await SetSensorAsync(FakeShelly.DeviceId)).EnsureSuccessStatusCode();
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        using var client = _app.ClientFor(AppFactory.Viewer);
+        var list = await client.GetJsonAsync("/api/properties");
+
+        var room = list[1].GetProperty("room");
+        Assert.Equal(9.8, room.GetProperty("celsius").GetDouble());
+        Assert.Equal(71, room.GetProperty("humidity").GetDouble());
+        var report = _app.Fake.Locked(() => _app.Fake.Shelly.LastReport(_app.Time.GetUtcNow()));
+        Assert.Equal(report, room.GetProperty("measuredAtUtc").GetDateTimeOffset());
+        Assert.Equal(JsonValueKind.Null, list[0].GetProperty("room").ValueKind); // Hjem has no sensor
+    }
+
+    [Fact]
     public async Task Failure_KeepsTheLastReading_AndIsReported()
     {
         (await SetSensorAsync(FakeShelly.DeviceId)).EnsureSuccessStatusCode();

@@ -43,12 +43,14 @@ function Reading({ label, t, alwaysWhen }: { label: string; t: Temperature; alwa
   );
 }
 
-/** Indoor from the linked heat pump, outdoor from the weather service; whichever the property has. */
+/** Indoor from the linked heat pump, room from the room sensor, outdoor from the weather service; whichever the property has. */
 function Temperatures({ p }: { p: PropertySummary }) {
-  if (!p.indoor && !p.outdoor) return null;
+  if (!p.indoor && !p.room && !p.outdoor) return null;
   return (
     <p className="card-temps">
       {p.indoor && <Reading label="Inde" t={p.indoor} alwaysWhen={false} />}
+      {/* The sensor sleeps between reports, so an hour-old reading is normal; its time then says how old. */}
+      {p.room && <Reading label="Rum" t={p.room} alwaysWhen={false} />}
       {/* Outdoor is fetched with the syncs, so its hour is always shown. */}
       {p.outdoor && <Reading label="Ude" t={p.outdoor} alwaysWhen />}
     </p>
