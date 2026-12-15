@@ -172,13 +172,17 @@ describe('PropertyCard', () => {
     expect(screen.getByText('Inde', { exact: false }).textContent).toBe('Inde 9,5 °C');
   });
 
-  it('shows the room sensor’s temperature, with its time once it is over an hour old', () => {
+  it('shows the room sensor’s temperature and humidity, with its time once it is over an hour old', () => {
     const fresh = new Date().toISOString();
     const { rerender } = render(<PropertyCard p={{ ...sommerhus, room: { celsius: 20.7, measuredAtUtc: fresh, humidity: 38.9 } }} />);
-    expect(screen.getByText('Rum', { exact: false }).textContent).toBe('Rum 20,7 °C');
+    expect(screen.getByText('Rum', { exact: false }).textContent).toBe('Rum 20,7 °C · 39 %');
 
     rerender(<PropertyCard p={{ ...sommerhus, room: { celsius: 20.7, measuredAtUtc: '2026-11-08T15:00:00Z', humidity: 38.9 } }} />);
-    expect(screen.getByText('Rum', { exact: false }).textContent).toBe('Rum 20,7 °C · 8/11 kl. 16:00');
+    expect(screen.getByText('Rum', { exact: false }).textContent).toBe('Rum 20,7 °C · 39 % · 8/11 kl. 16:00');
+
+    // Without a humidity in the report, only the temperature.
+    rerender(<PropertyCard p={{ ...sommerhus, room: { celsius: 20.7, measuredAtUtc: fresh, humidity: null } }} />);
+    expect(screen.getByText('Rum', { exact: false }).textContent).toBe('Rum 20,7 °C');
   });
 
   it('starts and ends a visit without opening the property, and does not compare a visit day', async () => {

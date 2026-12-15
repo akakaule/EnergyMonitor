@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { api, errorText, type Health, type PropertySummary, type Temperature } from './api';
 import { BarChart } from './BarChart';
 import { AlertList, ErrorNote, StatusBadge, useLoad } from './common';
-import { addDays, age, celsius, dateTime, dayRange, kWh, longDate, measuredAt, percent, shortDate } from './format';
+import { addDays, age, celsius, dateTime, dayRange, humidity, kWh, longDate, measuredAt, percent, shortDate } from './format';
 import { approxKr } from './Pricing';
 import { PriceCards } from './Prices';
 
@@ -30,7 +30,7 @@ function Deviation({ p }: { p: PropertySummary }) {
 /** An indoor reading older than this is shown with its time, as after a Sensibo outage. */
 const INDOOR_FRESH_MS = 60 * 60 * 1000;
 
-function Reading({ label, t, alwaysWhen }: { label: string; t: Temperature; alwaysWhen: boolean }) {
+function Reading({ label, t, alwaysWhen, withHumidity = false }: { label: string; t: Temperature; alwaysWhen: boolean; withHumidity?: boolean }) {
   // The moment the card was drawn; the overview is fetched again whenever it is opened.
   const [drawnAt] = useState(() => Date.now());
   const old = drawnAt - new Date(t.measuredAtUtc).getTime() > INDOOR_FRESH_MS;
@@ -38,6 +38,7 @@ function Reading({ label, t, alwaysWhen }: { label: string; t: Temperature; alwa
   return (
     <span className="temp">
       {label} <strong>{celsius(t.celsius)}</strong>
+      {withHumidity && t.humidity != null && <> · <strong>{humidity(t.humidity)}</strong></>}
       {note && <span className="temp-when"> · {note}</span>}
     </span>
   );
@@ -50,7 +51,7 @@ function Temperatures({ p }: { p: PropertySummary }) {
     <p className="card-temps">
       {p.indoor && <Reading label="Inde" t={p.indoor} alwaysWhen={false} />}
       {/* The sensor sleeps between reports, so an hour-old reading is normal; its time then says how old. */}
-      {p.room && <Reading label="Rum" t={p.room} alwaysWhen={false} />}
+      {p.room && <Reading label="Rum" t={p.room} alwaysWhen={false} withHumidity />}
       {/* Outdoor is fetched with the syncs, so its hour is always shown. */}
       {p.outdoor && <Reading label="Ude" t={p.outdoor} alwaysWhen />}
     </p>
