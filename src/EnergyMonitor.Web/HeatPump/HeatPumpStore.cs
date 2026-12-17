@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using EnergyMonitor.Core.Abstractions;
 using EnergyMonitor.Core.Model;
+using EnergyMonitor.Core.Time;
 using EnergyMonitor.Web.Storage;
 
 namespace EnergyMonitor.Web.HeatPump;
@@ -134,6 +135,64 @@ public class ReadingStore(ITableBackend tables, string table)
         }
 
         return hours.GroupBy(h => h.Day).Where(g => g.Count() >= minHours).ToDictionary(g => g.Key, g => g.Average(h => h.C));
+    }
+
+    /// <summary>
+    /// The time-weighted mean temperature of each local day from <paramref name="from"/> to
+    /// <paramref name="toInclusive"/>. Each reading counts until the next one, for at most
+    /// <paramref name="maxHold"/>, so a gap in the recording leaves part of the day uncovered. A day covered
+    /// for less than <paramref name="minCovered"/> has no mean. Weighting by time suits both a heat pump read
+    /// every 15 minutes and a battery sensor that reports only when the room changes or every few hours.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<DateOnly, double>> DailyWeightedMeansAsync(
+        string deviceId, DateOnly from, DateOnly toInclusive, TimeZoneInfo zone, TimeSpan maxHold, TimeSpan minCovered, CancellationToken ct)
+    {
+        var start = LocalDay.StartUtc(from, zone).ToUnixTimeSeconds();
+        var end = LocalDay.StartUtc(toInclusive.AddDays(1), zone).ToUnixTimeSeconds();
+        var hold = (long)maxHold.TotalSeconds;
+
+        // A reading shortly before the first day still covers its start.
+        var first = HourOf(start - hold);
+        var points = new SortedDictionary<long, double>();
+        for (var month = new DateTime(first.Year, first.Month, 1, 0, 0, 0, DateTimeKind.Utc); month < DateTimeOffset.FromUnixTimeSeconds(end).UtcDateTime; month = month.AddMonths(1))
+        {
+            foreach (var row in await tables.QueryAsync(table, Pk(deviceId, month), Rk(first), Rk(HourOf(end).AddHours(1)), null, ct))
+            {
+                foreach (var point in StoreJson.Read<HeatPumpHour>(row).Points)
+                {
+                    if (point.Temperature is { } c && point.Time >= start - hold && point.Time < end)
+                    {
+                        points[point.Time] = c;
+                    }
+                }
+            }
+        }
+
+        var days = new List<(long Start, long End, DateOnly Day)>();
+        foreach (var day in LocalDay.Range(from, toInclusive))
+        {
+            var (dayStart, dayEnd) = LocalDay.Bounds(day, zone);
+            days.Add((dayStart.ToUnixTimeSeconds(), dayEnd.ToUnixTimeSeconds(), day));
+        }
+
+        var sums = new Dictionary<DateOnly, (double Weighted, long Seconds)>();
+        var readings = points.ToArray();
+        for (var i = 0; i < readings.Length; i++)
+        {
+            var segmentStart = readings[i].Key;
+            var segmentEnd = Math.Min(segmentStart + hold, i + 1 < readings.Length ? readings[i + 1].Key : end);
+            foreach (var (dayStart, dayEnd, day) in days)
+            {
+                var seconds = Math.Min(segmentEnd, dayEnd) - Math.Max(segmentStart, dayStart);
+                if (seconds > 0)
+                {
+                    var sum = sums.GetValueOrDefault(day);
+                    sums[day] = (sum.Weighted + (readings[i].Value * seconds), sum.Seconds + seconds);
+                }
+            }
+        }
+
+        return sums.Where(s => s.Value.Seconds >= minCovered.TotalSeconds).ToDictionary(s => s.Key, s => s.Value.Weighted / s.Value.Seconds);
     }
 }
 

@@ -7,8 +7,14 @@ using EnergyMonitor.Core.Text;
 using EnergyMonitor.Core.Time;
 using EnergyMonitor.Web.Api;
 using EnergyMonitor.Web.Auth;
+using EnergyMonitor.Web.HeatPump;
+using EnergyMonitor.Web.RoomSensors;
+using Microsoft.Extensions.Options;
 
 namespace EnergyMonitor.Web.Lan;
+
+/// <summary>A row of daily mean temperatures under a property's chart, from one device.</summary>
+public sealed record IndoorRow(string Label, string Source, IReadOnlyDictionary<DateOnly, double> Means);
 
 /// <summary>
 /// A read-only overview for old tablets on the home network, whose browsers cannot run the PWA
@@ -30,6 +36,15 @@ public static class LanView
     private const string TouchIcon = "/icons/apple-touch-icon.png";
 
     private static readonly TimeZoneInfo Zone = LocalDay.Zone(Property.DefaultTimeZone);
+
+    /// <summary>A day needs this much of it covered by readings to get a mean temperature.</summary>
+    private static readonly TimeSpan MinCovered = TimeSpan.FromHours(20);
+
+    /// <summary>Sensibo is read every 15 minutes with many readings an hour; a longer gap is an outage.</summary>
+    private static readonly TimeSpan HeatPumpHold = TimeSpan.FromHours(1);
+
+    /// <summary>The battery room sensor reports about every two hours when the room is steady.</summary>
+    private static readonly TimeSpan RoomSensorHold = TimeSpan.FromHours(4);
 
     /// <summary>Lets requests on the LAN port reach only this page (and its home screen icon).</summary>
     public static void UseLanGuard(this WebApplication app)
@@ -77,11 +92,48 @@ public static class LanView
         {
             var list = await Endpoints.PropertySummariesAsync(context.RequestServices, ct);
             var open = await Endpoints.AlertsAsync(properties, alerts, "open", ct);
+            var indoor = await IndoorAsync(context.RequestServices, list, ct);
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Content(Render(list, open, time.GetUtcNow()), "text/html; charset=utf-8");
+            return Results.Content(Render(list, open, time.GetUtcNow(), indoor), "text/html; charset=utf-8");
         }).RequireAuthorization(AuthSetup.Viewer);
 
-    internal static string Render(IReadOnlyList<PropertyDto> properties, IReadOnlyList<AlertDto> alerts, DateTimeOffset now)
+    /// <summary>
+    /// The mean indoor temperature of each day in a property's chart: from its heat pump ("Inde") and from its
+    /// room sensor ("Rum"), whichever it has.
+    /// </summary>
+    private static async Task<Dictionary<string, IReadOnlyList<IndoorRow>>> IndoorAsync(
+        IServiceProvider services, IReadOnlyList<PropertyDto> properties, CancellationToken ct)
+    {
+        var heatPumpLinks = services.GetRequiredService<IOptionsMonitor<SensiboOptions>>().CurrentValue.Enabled
+            ? await services.GetRequiredService<HeatPumpStateService>().GetLinksAsync(ct)
+            : [];
+        var roomSensors = services.GetRequiredService<IOptionsMonitor<ShellyOptions>>().CurrentValue.Enabled;
+        var result = new Dictionary<string, IReadOnlyList<IndoorRow>>();
+        foreach (var p in properties.Where(p => p.Sparkline.Count > 0))
+        {
+            var (from, to) = (p.Sparkline[0].Date, p.Sparkline[^1].Date);
+            var rows = new List<IndoorRow>();
+            foreach (var link in heatPumpLinks.Where(l => l.PropertyId == p.Id))
+            {
+                var means = await services.GetRequiredService<HeatPumpStore>().DailyWeightedMeansAsync(link.DeviceId, from, to, Zone, HeatPumpHold, MinCovered, ct);
+                rows.Add(new IndoorRow("Inde", "varmepumpen", means));
+            }
+
+            if (roomSensors && p.RoomSensorId is { } sensorId)
+            {
+                var means = await services.GetRequiredService<RoomSensorStore>().DailyWeightedMeansAsync(sensorId, from, to, Zone, RoomSensorHold, MinCovered, ct);
+                rows.Add(new IndoorRow("Rum", "rumføleren", means));
+            }
+
+            // A device recording since after the chart's days would give a row of dashes.
+            result[p.Id] = [.. rows.Where(r => r.Means.Count > 0)];
+        }
+
+        return result;
+    }
+
+    internal static string Render(
+        IReadOnlyList<PropertyDto> properties, IReadOnlyList<AlertDto> alerts, DateTimeOffset now, IReadOnlyDictionary<string, IReadOnlyList<IndoorRow>>? indoor = null)
     {
         var html = new StringBuilder();
         html.Append($"""
@@ -112,7 +164,7 @@ public static class LanView
 
         foreach (var p in properties)
         {
-            AppendProperty(html, p, now);
+            AppendProperty(html, p, now, indoor?.GetValueOrDefault(p.Id) ?? []);
         }
 
         html.Append("<h2 class=\"section\">Aktive alarmer</h2>");
@@ -136,7 +188,7 @@ public static class LanView
         return html.ToString();
     }
 
-    private static void AppendProperty(StringBuilder html, PropertyDto p, DateTimeOffset now)
+    private static void AppendProperty(StringBuilder html, PropertyDto p, DateTimeOffset now, IReadOnlyList<IndoorRow> indoorRows)
     {
         html.Append($"""
             <section class="card">
@@ -188,10 +240,15 @@ public static class LanView
         {
             html.Append($"<p class=\"muted small chart-title\">Forbrug de seneste {p.Sparkline.Count} komplette døgn · kWh</p>");
             var median = p.HasBaseline ? p.Baseline : null;
-            html.Append(Chart(p.Sparkline, median));
+            html.Append(Chart(p.Sparkline, median, indoorRows));
             if (median is { } m)
             {
                 html.Append($"<p class=\"muted small\"><span class=\"dash\"></span> Median {E(Da.KWh(m))}</p>");
+            }
+
+            foreach (var row in indoorRows)
+            {
+                html.Append($"<p class=\"muted small\"><span class=\"temp-key\">{E(row.Label)}</span> Gennemsnitlig temperatur pr. døgn fra {E(row.Source)}</p>");
             }
         }
 
@@ -248,9 +305,10 @@ public static class LanView
     /// Daily bars with the value over each and the median as a dashed line behind them. The SVG fills a box that keeps its
     /// shape through padding, since old Safari sizes an inline SVG without a height as 150 pixels tall.
     /// </summary>
-    private static string Chart(IReadOnlyList<DayValueDto> days, double? median)
+    private static string Chart(IReadOnlyList<DayValueDto> days, double? median, IReadOnlyList<IndoorRow> indoor)
     {
-        const double width = 700, top = 24, bottom = 196, height = 224;
+        const double width = 700, top = 24, bottom = 196, rowHeight = 24;
+        var height = 224 + (indoor.Count * rowHeight);
         var max = Math.Max(days.Max(d => d.KWh ?? 0), median ?? 0);
         if (max <= 0)
         {
@@ -261,7 +319,7 @@ public static class LanView
         var slot = width / days.Count;
         var bar = Math.Min(slot * 0.7, 56);
         var svg = new StringBuilder(
-            $"<div class=\"chart\"><svg viewBox=\"0 0 {N(width)} {N(height)}\" preserveAspectRatio=\"xMidYMid meet\" role=\"img\" aria-label=\"Forbrug pr. døgn\">");
+            $"<div class=\"chart\" style=\"padding-bottom: {N(height / width * 100)}%\"><svg viewBox=\"0 0 {N(width)} {N(height)}\" preserveAspectRatio=\"xMidYMid meet\" role=\"img\" aria-label=\"Forbrug pr. døgn\">");
         svg.Append($"<line x1=\"0\" y1=\"{N(bottom)}\" x2=\"{N(width)}\" y2=\"{N(bottom)}\" stroke=\"#c3c2b7\" stroke-width=\"1\"/>");
         if (median is { } m)
         {
@@ -280,12 +338,21 @@ public static class LanView
             svg.Append($"<rect x=\"{N(x)}\" y=\"{N(y)}\" width=\"{N(bar)}\" height=\"{N(bottom - y)}\" rx=\"3\" fill=\"{fill}\"/>");
             svg.Append($"<text x=\"{N(center)}\" y=\"{N(y - 6)}\" text-anchor=\"middle\" font-size=\"13\" fill=\"#52514e\">{value.ToString("0.0", CultureInfo.InvariantCulture).Replace('.', ',')}</text>");
             svg.Append($"<text x=\"{N(center)}\" y=\"{N(bottom + 20)}\" text-anchor=\"middle\" font-size=\"13\" fill=\"#6f6d68\">{Da.ShortDate(days[i].Date)}</text>");
+            for (var r = 0; r < indoor.Count; r++)
+            {
+                var mean = indoor[r].Means.TryGetValue(days[i].Date, out var c) ? Degrees(c) : "–";
+                svg.Append($"<text x=\"{N(center)}\" y=\"{N(bottom + 20 + ((r + 1) * rowHeight))}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\" fill=\"#b8461f\">{mean}</text>");
+            }
         }
 
 
         svg.Append("</svg></div>");
         return svg.ToString();
     }
+
+    /// <summary>"18,6°": the unit is named under the chart, and the narrow form fits under a bar.</summary>
+    private static string Degrees(double celsius) =>
+        Math.Round(celsius, 1).ToString("0.0", CultureInfo.InvariantCulture).Replace('.', ',').Replace('-', '−') + "°";
 
     private static string AlertCount(int count) => count switch
     {
@@ -348,9 +415,10 @@ public static class LanView
         .sum { float: left; width: 50%; }
         .sum-value { font-size: 24px; font-weight: 600; }
         .chart-title { margin-top: 12px; }
-        .chart { position: relative; width: 100%; height: 0; padding-bottom: 32%; }
+        .chart { position: relative; width: 100%; height: 0; }
         .chart svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
         .dash { display: inline-block; width: 22px; height: 0; border-top: 2px dashed #d4572a; vertical-align: middle; }
+        .temp-key { display: inline-block; min-width: 34px; color: #b8461f; font-weight: 600; }
         .note { background: #eef4fc; border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
         .note-warn { background: #fdf3dc; }
         .section { margin: 24px 0 10px; }

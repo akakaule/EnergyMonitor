@@ -84,6 +84,29 @@ public abstract class StorageContract
         Assert.Empty(month.Humidity);
     }
 
+    [Fact]
+    public async Task DailyWeightedMeans_WeighReadingsByTheTimeTheyHold_AndSkipDaysWithoutEnoughCover()
+    {
+        var store = new HeatPumpStore(CreateBackend());
+        var zone = EnergyMonitor.Core.Time.LocalDay.Zone(Property.DefaultTimeZone);
+
+        // 10 November in Copenhagen is 9 Nov 23:00Z to 10 Nov 23:00Z. A reading every two hours from the evening
+        // before: 18 °C until 12:00Z (13 hours of the day), then 22 °C (11 hours).
+        var first = new DateTimeOffset(2026, 11, 9, 22, 0, 0, TimeSpan.Zero);
+        var points = Enumerable.Range(0, 13)
+            .Select(i => first.AddHours(2 * i))
+            .Select(t => new HeatPumpPoint(t.ToUnixTimeSeconds(), t.Hour < 12 && t.Day == 10 || t.Day == 9 ? 18 : 22, null))
+            .ToList();
+        await store.UpsertAsync("sensor", points, default);
+
+        var means = await store.DailyWeightedMeansAsync(
+            "sensor", new DateOnly(2026, 11, 10), new DateOnly(2026, 11, 11), zone, TimeSpan.FromHours(4), TimeSpan.FromHours(20), default);
+
+        Assert.Equal(((18 * 13) + (22 * 11)) / 24.0, means[new DateOnly(2026, 11, 10)], 6);
+        // The last reading holds into the 11th for three hours only.
+        Assert.False(means.ContainsKey(new DateOnly(2026, 11, 11)));
+    }
+
     private static Row R(string pk, string rk, string json = "{}", string? tag = null) => new(pk, rk, json, tag);
 
     [Fact]

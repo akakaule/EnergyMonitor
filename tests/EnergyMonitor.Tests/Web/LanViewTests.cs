@@ -1,6 +1,7 @@
 using System.Net;
 using EnergyMonitor.FakeUpstreams;
 using EnergyMonitor.Web.Auth;
+using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Lan;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
@@ -90,6 +91,26 @@ public class LanViewTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/properties")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(LanView.Path)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Page_ShowsTheMeanIndoorTemperature_UnderEachDay()
+    {
+        using var app = new AppFactory(local: true, heatpump: true, lanPort: LanPort);
+        await app.SeedPropertiesAsync();
+        await app.SyncAsync();
+        await app.LinkHeatPumpAsync();
+        var start = AppFactory.Start.AddDays(-20);
+        await app.Get<HeatPumpStore>().UpsertAsync(
+            FakeSensibo.DeviceId,
+            [.. Enumerable.Range(0, 20 * 24 * 4).Select(i => new HeatPumpPoint(start.AddMinutes(15 * i).ToUnixTimeSeconds(), 19.5, 50))],
+            default);
+        using var client = app.ClientFor(null);
+
+        var html = await client.GetStringAsync(LanView.Path);
+
+        Assert.Contains("Gennemsnitlig temperatur pr. døgn fra varmepumpen", html);
+        Assert.Contains(">19,5°</text>", html);
     }
 
     private Task<HttpContext> SendAsync(string method, string path, Action<HttpContext>? configure = null) =>
