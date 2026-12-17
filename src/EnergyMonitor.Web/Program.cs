@@ -6,6 +6,7 @@ using EnergyMonitor.Core.Abstractions;
 using EnergyMonitor.Web.Api;
 using EnergyMonitor.Web.Pricing;
 using EnergyMonitor.Web.Auth;
+using EnergyMonitor.Web.Lan;
 using EnergyMonitor.Web.Eloverblik;
 using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Jobs;
@@ -157,6 +158,8 @@ app.Use(async (context, next) =>
     await next();
 });
 
+// On the LAN port only the read-only page is served; it must come before the PWA's files.
+app.UseLanGuard();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthentication();
@@ -174,6 +177,7 @@ app.MapPricing();
 app.MapHeatPump();
 app.MapRoomSensors();
 app.MapEnergyMcp();
+app.MapLanView();
 app.MapFallback("/api/{**rest}", () => Results.NotFound()).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();
 

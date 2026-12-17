@@ -113,42 +113,8 @@ public static partial class Endpoints
             return Results.Ok(new { name = principal.Identity?.Name ?? user.Id, role = user.Role });
         });
 
-        api.MapGet("/properties", async (
-            IPropertyStore properties, SummaryService summaries, HeatPumpStateService heatPumps, IOptionsMonitor<SensiboOptions> sensibo,
-            RoomSensorStateService roomSensors, IOptionsMonitor<ShellyOptions> shelly,
-            EnergyMonitor.Web.Weather.WeatherStore weather, TimeProvider time, CancellationToken ct) =>
-        {
-            var lastSync = (await summaries.LastSuccessfulSyncAsync(ct))?.FinishedAtUtc;
-            var readings = sensibo.CurrentValue.Enabled ? await heatPumps.LinkedReadingsAsync(ct) : new Dictionary<string, HeatPumpReading>();
-            var rooms = shelly.CurrentValue.Enabled ? (await roomSensors.GetStatusAsync(ct)).Sensors : [];
-            var now = time.GetUtcNow();
-            var list = new List<PropertyDto>();
-            foreach (var property in await properties.ListAsync(ct))
-            {
-                var (summary, days) = await summaries.GetAsync(property, ct);
-                var indoor = readings.GetValueOrDefault(property.Id) is { TemperatureC: { } c, MeasuredAtUtc: { } at } r
-                    ? new TemperatureDto(c, at, r.Humidity, r.Online)
-                    : null;
-
-                // Weather is fetched with the syncs, twice a day, so the latest hour can be most of a day old.
-                TemperatureDto? outdoor = null;
-                if (property.Latitude is not null
-                    && (await weather.GetAsync(property.Id, now.AddHours(-OutdoorMaxAgeHours), now, ct)) is { Count: > 0 } hours)
-                {
-                    var latest = hours.MaxBy(h => h.Key);
-                    outdoor = new TemperatureDto(latest.Value, latest.Key);
-                }
-
-                var room = property.RoomSensorId is { } sensorId
-                    && rooms.FirstOrDefault(s => s.DeviceId == sensorId) is { TemperatureC: { } rc, MeasuredAtUtc: { } rat } roomReading
-                    ? new TemperatureDto(rc, rat, roomReading.Humidity)
-                    : null;
-
-                list.Add(ToDto(summary, days, lastSync, indoor, outdoor, room));
-            }
-
-            return Results.Ok(list);
-        });
+        api.MapGet("/properties", async (HttpContext context, CancellationToken ct) =>
+            Results.Ok(await PropertySummariesAsync(context.RequestServices, ct)));
 
         // Any signed-in household member may say they are there: it is not configuration.
         api.MapPut("/properties/{id}/visit", async (string id, VisitUpdate update, IPropertyStore properties, VisitStore visits, TimeProvider time, CancellationToken ct) =>
@@ -248,22 +214,7 @@ public static partial class Endpoints
                 : Results.NotFound());
 
         api.MapGet("/alerts", async (string? state, IPropertyStore properties, IAlertStore alerts, CancellationToken ct) =>
-        {
-            var all = new List<AlertDto>();
-            foreach (var property in await properties.ListAsync(ct))
-            {
-                all.AddRange((await alerts.GetEventsAsync(property.Id, ct)).Select(e => ToDto(e, property.Name)));
-            }
-
-            all.AddRange((await alerts.GetEventsAsync(AlertEvent.SystemPropertyId, ct)).Select(e => ToDto(e, "Datakilde")));
-            var filtered = state?.ToLowerInvariant() switch
-            {
-                "open" => all.Where(a => a.State == nameof(AlertState.Open)),
-                "closed" => all.Where(a => a.State == nameof(AlertState.Closed)),
-                _ => all,
-            };
-            return Results.Ok(filtered.OrderByDescending(a => a.LastDate).ThenByDescending(a => a.CreatedAtUtc));
-        });
+            Results.Ok(await AlertsAsync(properties, alerts, state, ct)));
 
         api.MapPost("/alerts/{id}/acknowledge", async (string id, IAlertStore alerts, TimeProvider time, CancellationToken ct) =>
         {
@@ -564,6 +515,68 @@ public static partial class Endpoints
 
     private static bool TryDate(string? value, out DateOnly date) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+
+    /// <summary>Every property as the overview shows it: the day's summary, the sums and the latest temperatures.</summary>
+    internal static async Task<List<PropertyDto>> PropertySummariesAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var properties = services.GetRequiredService<IPropertyStore>();
+        var summaries = services.GetRequiredService<SummaryService>();
+        var heatPumps = services.GetRequiredService<HeatPumpStateService>();
+        var sensibo = services.GetRequiredService<IOptionsMonitor<SensiboOptions>>();
+        var roomSensors = services.GetRequiredService<RoomSensorStateService>();
+        var shelly = services.GetRequiredService<IOptionsMonitor<ShellyOptions>>();
+        var weather = services.GetRequiredService<EnergyMonitor.Web.Weather.WeatherStore>();
+        var time = services.GetRequiredService<TimeProvider>();
+        var lastSync = (await summaries.LastSuccessfulSyncAsync(ct))?.FinishedAtUtc;
+        var readings = sensibo.CurrentValue.Enabled ? await heatPumps.LinkedReadingsAsync(ct) : new Dictionary<string, HeatPumpReading>();
+        var rooms = shelly.CurrentValue.Enabled ? (await roomSensors.GetStatusAsync(ct)).Sensors : [];
+        var now = time.GetUtcNow();
+        var list = new List<PropertyDto>();
+        foreach (var property in await properties.ListAsync(ct))
+        {
+            var (summary, days) = await summaries.GetAsync(property, ct);
+            var indoor = readings.GetValueOrDefault(property.Id) is { TemperatureC: { } c, MeasuredAtUtc: { } at } r
+                ? new TemperatureDto(c, at, r.Humidity, r.Online)
+                : null;
+
+            // Weather is fetched with the syncs, twice a day, so the latest hour can be most of a day old.
+            TemperatureDto? outdoor = null;
+            if (property.Latitude is not null
+                && (await weather.GetAsync(property.Id, now.AddHours(-OutdoorMaxAgeHours), now, ct)) is { Count: > 0 } hours)
+            {
+                var latest = hours.MaxBy(h => h.Key);
+                outdoor = new TemperatureDto(latest.Value, latest.Key);
+            }
+
+            var room = property.RoomSensorId is { } sensorId
+                && rooms.FirstOrDefault(s => s.DeviceId == sensorId) is { TemperatureC: { } rc, MeasuredAtUtc: { } rat } roomReading
+                ? new TemperatureDto(rc, rat, roomReading.Humidity)
+                : null;
+
+            list.Add(ToDto(summary, days, lastSync, indoor, outdoor, room));
+        }
+
+        return list;
+    }
+
+    /// <summary>The alerts of every property and of the data source, newest first; <paramref name="state"/> is open, closed or null for all.</summary>
+    internal static async Task<List<AlertDto>> AlertsAsync(IPropertyStore properties, IAlertStore alerts, string? state, CancellationToken ct)
+    {
+        var all = new List<AlertDto>();
+        foreach (var property in await properties.ListAsync(ct))
+        {
+            all.AddRange((await alerts.GetEventsAsync(property.Id, ct)).Select(e => ToDto(e, property.Name)));
+        }
+
+        all.AddRange((await alerts.GetEventsAsync(AlertEvent.SystemPropertyId, ct)).Select(e => ToDto(e, "Datakilde")));
+        var filtered = state?.ToLowerInvariant() switch
+        {
+            "open" => all.Where(a => a.State == nameof(AlertState.Open)),
+            "closed" => all.Where(a => a.State == nameof(AlertState.Closed)),
+            _ => all,
+        };
+        return [.. filtered.OrderByDescending(a => a.LastDate).ThenByDescending(a => a.CreatedAtUtc)];
+    }
 
     private static DayValueDto ToDto(DailyConsumption d) =>
         new(d.LocalDate, d.KWh, d.Quality.ToString(), d.ExpectedIntervals, d.ReceivedIntervals);

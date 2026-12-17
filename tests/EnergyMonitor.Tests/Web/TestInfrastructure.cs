@@ -77,8 +77,9 @@ public sealed class AppFactory : WebApplicationFactory<Program>
 
     private readonly WebApplication _fake;
 
-    public AppFactory(ITableBackend? backend = null, FakeState? fake = null, FakeTimeProvider? time = null, bool pricing = false, bool mcp = false, bool local = false, bool heatpump = false, bool roomSensors = false)
+    public AppFactory(ITableBackend? backend = null, FakeState? fake = null, FakeTimeProvider? time = null, bool pricing = false, bool mcp = false, bool local = false, bool heatpump = false, bool roomSensors = false, int lanPort = 0)
     {
+        LanPort = lanPort;
         Pricing = pricing; Mcp = mcp; Local = local; HeatPump = heatpump; RoomSensors = roomSensors;
         Backend = backend ?? new InMemoryTableBackend();
         Time = time ?? new FakeTimeProvider(Start);
@@ -98,6 +99,7 @@ public sealed class AppFactory : WebApplicationFactory<Program>
     private bool Mcp { get; }
     private bool HeatPump { get; }
     private bool RoomSensors { get; }
+    private int LanPort { get; }
 
     /// <summary>Runs as on the private Linux machine: Production environment, no sign-in, no OAuth for MCP.</summary>
     private bool Local { get; }
@@ -126,6 +128,7 @@ public sealed class AppFactory : WebApplicationFactory<Program>
             builder.UseSetting("Mcp:Resource", "https://energy.test/mcp");
         }
 
+        builder.UseSetting("Lan:Port", LanPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
         builder.UseSetting("Storage:Mode", "InMemory");
         builder.UseSetting("Schedule:Enabled", "false");
         builder.UseSetting("Auth:Mode", Local ? AuthOptions.ModeNone : AuthOptions.ModeDevelopment);

@@ -1,0 +1,105 @@
+using System.Net;
+using EnergyMonitor.FakeUpstreams;
+using EnergyMonitor.Web.Auth;
+using EnergyMonitor.Web.Lan;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+
+namespace EnergyMonitor.Tests.Web;
+
+/// <summary>
+/// The read-only page for tablets on the home network. Requests on the LAN port reach that page and nothing
+/// else, so the network cannot change settings or the heat pump; the tailnet port is unchanged.
+/// </summary>
+public class LanViewTests : IAsyncLifetime
+{
+    private const int LanPort = 8090;
+    private readonly AppFactory _app = new(local: true, lanPort: LanPort);
+
+    public async ValueTask InitializeAsync()
+    {
+        _app.Fake.DayFactors[(FakeState.Sommerhus, new DateOnly(2026, 11, 6))] = 0.15;
+        await _app.SeedPropertiesAsync();
+        await _app.SyncAsync();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _app.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Page_ShowsEveryProperty_AndTheOpenAlarms_WithoutScript()
+    {
+        var context = await SendAsync("GET", LanView.Path);
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.StartsWith("text/html", context.Response.ContentType);
+        Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        var html = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        Assert.Contains("Hjem", html);
+        Assert.Contains("Sommerhus", html);
+        Assert.Contains("kWh", html);
+        Assert.Contains("<strong>Sommerhus</strong>", html); // the open alarm, under its property
+        Assert.Contains($"http-equiv=\"refresh\" content=\"{LanView.RefreshSeconds}\"", html);
+        Assert.DoesNotContain("<script", html);
+    }
+
+    [Fact]
+    public async Task Root_RedirectsToThePage()
+    {
+        var context = await SendAsync("GET", "/");
+
+        Assert.Equal(StatusCodes.Status302Found, context.Response.StatusCode);
+        Assert.Equal(LanView.Path, context.Response.Headers.Location.ToString());
+    }
+
+    [Theory]
+    [InlineData("/api/properties")]
+    [InlineData("/api/me")]
+    [InlineData("/api/admin/settings/notifications")]
+    [InlineData("/api/heatpump")]
+    [InlineData("/mcp")]
+    [InlineData("/index.html")]
+    [InlineData("/sw.js")]
+    [InlineData("/health")]
+    public async Task EverythingElse_IsNotFound_OnTheLanPort(string path)
+    {
+        var context = await SendAsync("GET", path);
+
+        Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/admin/sync")]
+    [InlineData("PUT", "/api/properties/sommerhus/visit")]
+    [InlineData("POST", "/mcp")]
+    [InlineData("POST", LanView.Path)]
+    public async Task NoChange_IsAccepted_OnTheLanPort(string method, string path)
+    {
+        var context = await SendAsync(method, path, c => c.Request.Headers[AuthSetup.CsrfHeader] = AuthSetup.CsrfValue);
+
+        Assert.Equal(StatusCodes.Status405MethodNotAllowed, context.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task TheTailnetPort_StillServesTheApi_AndThePage()
+    {
+        using var client = _app.ClientFor(null);
+
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/properties")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(LanView.Path)).StatusCode);
+    }
+
+    private Task<HttpContext> SendAsync(string method, string path, Action<HttpContext>? configure = null) =>
+        _app.Server.SendAsync(c =>
+        {
+            c.Connection.LocalPort = LanPort;
+            c.Request.Method = method;
+            c.Request.Scheme = "http";
+            c.Request.Host = new HostString("localhost");
+            c.Request.Path = path;
+            configure?.Invoke(c);
+        });
+}
