@@ -79,6 +79,9 @@ const ROOM_MIN_GAP_MS = 6 * 3_600_000;
 /** The room sensor in the property (Shelly), as of the server's last collection, with its recorded history. */
 export function RoomSensorCard({ sensor, error }: { sensor: RoomSensor; error: string | null }) {
   const name = sensor.name ?? 'Rumsensor';
+  const when = sensor.measuredAtUtc ? `målt ${measuredAt(sensor.measuredAtUtc)}`
+    : sensor.temperature !== null || sensor.humidity !== null ? 'målt på ukendt tidspunkt'
+    : 'endnu ikke aflæst';
   return (
     <>
       <section className="card heatpump-card" aria-label={`Rumsensor: ${name}`}>
@@ -86,7 +89,7 @@ export function RoomSensorCard({ sensor, error }: { sensor: RoomSensor; error: s
           <h2>{name}</h2>
         </div>
         <p className="hero">{celsius(sensor.temperature)}</p>
-        <p className="card-date">Inde · rumsensor · {sensor.measuredAtUtc ? `målt ${measuredAt(sensor.measuredAtUtc)}` : 'endnu ikke aflæst'}</p>
+        <p className="card-date">Inde · rumsensor · {when}</p>
         <dl className="stats">
           <div><dt>Luftfugtighed</dt><dd>{humidity(sensor.humidity)}</dd></div>
           <div><dt>Batteri</dt><dd>{sensor.battery === null ? '–' : `${number(sensor.battery, 0)} %`}</dd></div>

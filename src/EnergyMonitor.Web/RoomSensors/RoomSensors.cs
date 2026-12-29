@@ -103,6 +103,7 @@ public sealed partial class RoomSensorCollector(
                 var readings = ids.Count == 0 ? [] : await shelly.ReadAsync(ids, ct);
                 foreach (var reading in readings)
                 {
+                    // Without a time there is no place for it in the history; a made-up one would add a point per collection.
                     if (reading.MeasuredAtUtc is { } at)
                     {
                         await store.UpsertAsync(reading.DeviceId, [new HeatPumpPoint(at.ToUnixTimeSeconds(), reading.TemperatureC, reading.Humidity)], ct);

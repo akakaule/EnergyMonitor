@@ -283,7 +283,7 @@ public static class LanView
         return $"{sign}{Math.Abs(rounded).ToString("0", CultureInfo.InvariantCulture)} % i forhold til median {Da.KWh(baseline)}";
     }
 
-    /// <summary>Indoor and room readings show their time only when over an hour old; outdoor always does, as on the overview.</summary>
+    /// <summary>Indoor and room readings show their time only when over an hour old or unknown; outdoor always does, as on the overview.</summary>
     private static string Reading(string label, TemperatureDto t, DateTimeOffset now, bool alwaysWhen, bool withHumidity)
     {
         var text = new StringBuilder($"{label} <strong>{E(Da.Celsius(t.Celsius))}</strong>");
@@ -292,7 +292,8 @@ public static class LanView
             text.Append($" · <strong>{Math.Round(humidity).ToString("0", CultureInfo.InvariantCulture)} %</strong>");
         }
 
-        var note = !t.Online ? "offline" : alwaysWhen || now - t.MeasuredAtUtc > TimeSpan.FromHours(1) ? MeasuredAt(t.MeasuredAtUtc, now) : null;
+        var note = !t.Online ? "offline" : t.MeasuredAtUtc is not { } at ? "ukendt tidspunkt"
+            : alwaysWhen || now - at > TimeSpan.FromHours(1) ? MeasuredAt(at, now) : null;
         if (note is not null)
         {
             text.Append($" <span class=\"muted small\">· {E(note)}</span>");
@@ -369,9 +370,11 @@ public static class LanView
         _ => $"{Math.Round(hours.Value / 24).ToString("0", CultureInfo.InvariantCulture)} døgn gammel",
     };
 
-    /// <summary>"kl. 14:05" today, "8/11 kl. 14:05" on an earlier day, in Danish time.</summary>
+    /// <summary>"kl. 14:05" today, "8/11 kl. 14:05" on an earlier day, "8/11 2025 kl. 14:05" in another year, in Danish time.</summary>
     private static string MeasuredAt(DateTimeOffset utc, DateTimeOffset now) =>
-        LocalDay.Of(utc, Zone) == LocalDay.Of(now, Zone) ? Clock(utc) : DayAndTime(utc);
+        LocalDay.Of(utc, Zone) == LocalDay.Of(now, Zone) ? Clock(utc)
+        : LocalDay.Of(utc, Zone).Year == LocalDay.Of(now, Zone).Year ? DayAndTime(utc)
+        : DayAndTime(utc).Replace(" kl.", $" {LocalDay.Of(utc, Zone).Year} kl.", StringComparison.Ordinal);
 
     private static string Clock(DateTimeOffset utc) => "kl. " + Da.Time(TimeZoneInfo.ConvertTime(utc, Zone));
 

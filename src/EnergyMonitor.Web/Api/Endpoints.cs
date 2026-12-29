@@ -58,9 +58,9 @@ public sealed record VisitDto(DateTimeOffset StartedAtUtc);
 /// A temperature and when it was measured. Indoor comes from the linked heat pump (every 15 minutes) and
 /// may be offline; outdoor is the latest finished hour from the weather service, fetched with each sync;
 /// room is the room sensor's latest report, which a battery sensor sends only when the room changes or
-/// every few hours.
+/// every few hours. The time is null when it is unknown, which only a room reading's can be.
 /// </summary>
-public sealed record TemperatureDto(double Celsius, DateTimeOffset MeasuredAtUtc, double? Humidity = null, bool Online = true);
+public sealed record TemperatureDto(double Celsius, DateTimeOffset? MeasuredAtUtc, double? Humidity = null, bool Online = true);
 
 /// <summary>Someone is at the property (true) or has left it (false).</summary>
 public sealed record VisitUpdate(bool Present);
@@ -549,8 +549,8 @@ public static partial class Endpoints
             }
 
             var room = property.RoomSensorId is { } sensorId
-                && rooms.FirstOrDefault(s => s.DeviceId == sensorId) is { TemperatureC: { } rc, MeasuredAtUtc: { } rat } roomReading
-                ? new TemperatureDto(rc, rat, roomReading.Humidity)
+                && rooms.FirstOrDefault(s => s.DeviceId == sensorId) is { TemperatureC: { } rc } roomReading
+                ? new TemperatureDto(rc, roomReading.MeasuredAtUtc, roomReading.Humidity)
                 : null;
 
             list.Add(ToDto(summary, days, lastSync, indoor, outdoor, room));

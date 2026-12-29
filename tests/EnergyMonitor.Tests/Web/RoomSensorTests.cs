@@ -1,9 +1,12 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using EnergyMonitor.Core.Abstractions;
 using EnergyMonitor.FakeUpstreams;
+using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.RoomSensors;
+using EnergyMonitor.Web.Storage;
 
 namespace EnergyMonitor.Tests.Web;
 
@@ -67,6 +70,93 @@ public class RoomSensorTests : IAsyncLifetime
         Assert.Equal(87, sensor.GetProperty("battery").GetInt32());
         var report = _app.Fake.Locked(() => _app.Fake.Shelly.LastReport(_app.Time.GetUtcNow()));
         Assert.Equal(report, sensor.GetProperty("measuredAtUtc").GetDateTimeOffset());
+    }
+
+    private async Task<JsonElement> SensorAsync()
+    {
+        using var client = _app.ClientFor(AppFactory.Viewer);
+        return Assert.Single((await client.GetJsonAsync("/api/roomsensors")).GetProperty("sensors").EnumerateArray().ToList());
+    }
+
+    /// <summary>The points as stored, since the history endpoint averages those close together into one.</summary>
+    private async Task<List<HeatPumpPoint>> StoredAsync()
+    {
+        var month = _app.Time.GetUtcNow().ToString("yyyyMM", CultureInfo.InvariantCulture);
+        var rows = await _app.Get<ITableBackend>().QueryAsync("roomsensor", $"{FakeShelly.DeviceId}|{month}", null, null, null, default);
+        return [.. rows.SelectMany(r => StoreJson.Read<HeatPumpHour>(r).Points)];
+    }
+
+    /// <summary>A sensor that reported at 06:00 and next will at 08:00; the first collection is at 07:05.</summary>
+    private async Task<DateTimeOffset> SleepingSensorAsync(bool clockSet, int minutesAhead, bool ts, bool updated)
+    {
+        (await SetSensorAsync(FakeShelly.DeviceId)).EnsureSuccessStatusCode();
+        return _app.Fake.Locked(() =>
+        {
+            var fake = _app.Fake.Shelly;
+            fake.ReportEveryMinutes = 120;
+            fake.ClockSet = clockSet;
+            fake.ClockAhead = TimeSpan.FromMinutes(minutesAhead);
+            fake.CloudTs = ts;
+            fake.CloudUpdated = updated;
+            return fake.LastReport(_app.Time.GetUtcNow());
+        });
+    }
+
+    [Theory]
+    [InlineData(false, 0, true, false)] // reported before the sensor had fetched the time
+    [InlineData(false, 0, false, true)]
+    [InlineData(true, 0, false, false)] // only the sensor's clock
+    [InlineData(true, 3, true, true)] // a clock a little ahead
+    [InlineData(true, 75, true, true)] // a clock that is in the future at the first collection and past at the second
+    [InlineData(true, 60 * 24, false, true)] // a clock a day ahead
+    [InlineData(true, -60 * 24 * 800, true, false)] // a clock from years ago
+    public async Task Report_IsRecordedOnce_AtItsOwnTime_HoweverOftenItIsRead(bool clockSet, int minutesAhead, bool ts, bool updated)
+    {
+        var report = await SleepingSensorAsync(clockSet, minutesAhead, ts, updated);
+
+        for (var i = 0; i < 3; i++)
+        {
+            await CollectAsync(i == 0 ? TimeSpan.FromSeconds(1) : TimeSpan.FromMinutes(15));
+            Assert.Equal(_app.Time.GetUtcNow(), (await _app.Get<RoomSensorStateService>().GetStatusAsync(default)).LastSuccessAtUtc);
+            Assert.Equal(report, (await SensorAsync()).GetProperty("measuredAtUtc").GetDateTimeOffset());
+        }
+
+        Assert.Equal([new HeatPumpPoint(report.ToUnixTimeSeconds(), 9.8, 71)], await StoredAsync());
+    }
+
+    [Fact]
+    public async Task ReportOverAYearOld_KeepsItsTime_WhenTheSensorsClockIsWrong()
+    {
+        var report = await SleepingSensorAsync(clockSet: true, minutesAhead: 60 * 24 * 365, ts: true, updated: true);
+        _app.Fake.Locked(() => _app.Fake.Shelly.FixedReport = report);
+
+        await CollectAsync(TimeSpan.FromDays(364));
+        Assert.Equal(report, (await SensorAsync()).GetProperty("measuredAtUtc").GetDateTimeOffset());
+        await CollectAsync(TimeSpan.FromDays(2));
+        Assert.Equal(_app.Time.GetUtcNow(), (await _app.Get<RoomSensorStateService>().GetStatusAsync(default)).LastSuccessAtUtc);
+        Assert.Equal(report, (await SensorAsync()).GetProperty("measuredAtUtc").GetDateTimeOffset());
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 60 * 24)] // a clock a day ahead, and no time from the cloud
+    public async Task ReadingWithoutAUsableTime_IsShownWithAnUnknownTime_AndNotRecorded(bool clockSet, int minutesAhead)
+    {
+        await SleepingSensorAsync(clockSet, minutesAhead, ts: false, updated: false);
+
+        await CollectAsync(TimeSpan.FromSeconds(1));
+        await CollectAsync(TimeSpan.FromMinutes(15));
+        Assert.Equal(_app.Time.GetUtcNow(), (await _app.Get<RoomSensorStateService>().GetStatusAsync(default)).LastSuccessAtUtc);
+
+        var sensor = await SensorAsync();
+        Assert.Equal(9.8, sensor.GetProperty("temperature").GetDouble());
+        Assert.Equal(JsonValueKind.Null, sensor.GetProperty("measuredAtUtc").ValueKind);
+        Assert.Empty(await StoredAsync());
+
+        using var client = _app.ClientFor(AppFactory.Viewer);
+        var room = (await client.GetJsonAsync("/api/properties"))[1].GetProperty("room");
+        Assert.Equal(9.8, room.GetProperty("celsius").GetDouble());
+        Assert.Equal(JsonValueKind.Null, room.GetProperty("measuredAtUtc").ValueKind);
     }
 
     [Fact]

@@ -18,6 +18,7 @@ const status: RoomSensorStatus = {
 };
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-08T07:05:00Z') });
   vi.spyOn(api, 'features').mockResolvedValue({ pricing: false, mcp: false, heatpump: false, roomSensor: true });
   vi.spyOn(api, 'properties').mockResolvedValue([property, { ...property, id: 'hus', name: 'Hus', roomSensorId: null }]);
   vi.spyOn(api, 'daily').mockResolvedValue({ resolution: 'day', median: null, completeDays: 0, items: [] });
@@ -30,6 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -45,6 +47,24 @@ describe('room sensor on the property page', () => {
     expect(card.getByText(/Inde · rumsensor · målt 7\/11 kl\. 08:00/)).toBeTruthy();
     expect(await screen.findByRole('heading', { name: 'Historik · Stue' })).toBeTruthy();
     await waitFor(() => expect(api.roomSensorHistory).toHaveBeenCalledWith('e4b063f0a1b2', 1));
+  });
+
+  it('says when the time of the reading is unknown, and when there is no reading yet', async () => {
+    const [sensor] = status.sensors;
+    vi.mocked(api.roomSensors).mockResolvedValue({ ...status, sensors: [{ ...sensor, measuredAtUtc: null }] });
+    const { unmount } = render(<PropertyDetail id="sommerhus" />);
+    expect(await screen.findByText(/Inde · rumsensor · målt på ukendt tidspunkt/)).toBeTruthy();
+    unmount();
+
+    vi.mocked(api.roomSensors).mockResolvedValue({ ...status, sensors: [{ ...sensor, temperature: null, humidity: null, measuredAtUtc: null }] });
+    render(<PropertyDetail id="sommerhus" />);
+    expect(await screen.findByText(/Inde · rumsensor · endnu ikke aflæst/)).toBeTruthy();
+  });
+
+  it('gives the year of a reading from another year', async () => {
+    vi.setSystemTime(new Date('2027-11-08T07:05:00Z'));
+    render(<PropertyDetail id="sommerhus" />);
+    expect(await screen.findByText(/målt 7\/11 2026 kl\. 08:00/)).toBeTruthy();
   });
 
   it('says when the latest reading failed', async () => {

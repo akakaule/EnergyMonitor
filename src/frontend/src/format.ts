@@ -147,9 +147,12 @@ export function monthName(month: number): string {
   return MONTHS[month - 1];
 }
 
-/** "kl. 14:05" for a time today, "8/11 kl. 14:05" for an earlier day. */
+/** "kl. 14:05" for a time today, "8/11 kl. 14:05" for an earlier day, "8/11 2025 kl. 14:05" in another year. */
 export function measuredAt(utc: string | null | undefined, now: Date = new Date()): string {
   if (!utc) return 'ukendt tidspunkt';
   const ms = new Date(utc).getTime();
-  return today(new Date(ms)) === today(now) ? `kl. ${clock(ms)}` : dateTime(utc);
+  const day = today(new Date(ms));
+  if (day === today(now)) return `kl. ${clock(ms)}`;
+  const year = day.slice(0, 4);
+  return year === today(now).slice(0, 4) ? dateTime(utc) : dateTime(utc).replace(' kl.', ` ${year} kl.`);
 }

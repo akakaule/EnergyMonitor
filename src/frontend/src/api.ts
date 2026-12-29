@@ -65,7 +65,8 @@ export interface Visit {
 
 export interface Temperature {
   celsius: number;
-  measuredAtUtc: string;
+  /** Null when the time is unknown, which only a room sensor's can be. */
+  measuredAtUtc: string | null;
   humidity?: number | null;
   online?: boolean;
 }
@@ -254,7 +255,7 @@ export interface RoomSensor {
   humidity: number | null;
   /** Battery charge in percent. */
   battery: number | null;
-  /** When the sensor last reported. A battery sensor sleeps between reports, so this can be hours old. */
+  /** When the sensor last reported. A battery sensor sleeps between reports, so this can be hours old. Null with a reading: the time is unknown. */
   measuredAtUtc: string | null;
 }
 

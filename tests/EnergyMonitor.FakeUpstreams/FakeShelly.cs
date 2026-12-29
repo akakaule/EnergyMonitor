@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace EnergyMonitor.FakeUpstreams;
@@ -20,6 +21,24 @@ public sealed class FakeShelly
     /// <summary>Minutes between the sensor's reports; its last report is the latest whole multiple of this.</summary>
     public int ReportEveryMinutes { get; set; } = 30;
 
+    /// <summary>
+    /// The sensor's clock was set when it reported. False: it reported seconds after waking, before it had fetched
+    /// the time, and its <c>sys.unixtime</c> is null.
+    /// </summary>
+    public bool ClockSet { get; set; } = true;
+
+    /// <summary>How far the sensor's clock is ahead of the true time.</summary>
+    public TimeSpan ClockAhead { get; set; }
+
+    /// <summary>The stored status has the cloud's own time of the report as <c>ts</c>, in unix seconds.</summary>
+    public bool CloudTs { get; set; } = true;
+
+    /// <summary>The stored status has the cloud's own time of the report as <c>_updated</c>, a text in UTC.</summary>
+    public bool CloudUpdated { get; set; } = true;
+
+    /// <summary>The time of the sensor's last report when it has stopped reporting.</summary>
+    public DateTimeOffset? FixedReport { get; set; }
+
     /// <summary>Every call answers 503.</summary>
     public bool Down { get; set; }
 
@@ -34,11 +53,21 @@ public sealed class FakeShelly
         Humidity = 71;
         Battery = 87;
         ReportEveryMinutes = 30;
+        FixedReport = null;
+        ClockSet = true;
+        ClockAhead = TimeSpan.Zero;
+        CloudTs = true;
+        CloudUpdated = true;
         Down = false;
     }
 
     public DateTimeOffset LastReport(DateTimeOffset now)
     {
+        if (FixedReport is { } stopped)
+        {
+            return stopped;
+        }
+
         var every = TimeSpan.FromMinutes(ReportEveryMinutes).Ticks;
         return new DateTimeOffset(now.UtcTicks - (now.UtcTicks % every), TimeSpan.Zero);
     }
@@ -67,10 +96,43 @@ public static class FakeShellyApp
                     return Results.Json(new { error = "UNAUTHORIZED" }, statusCode: 401);
                 }
 
+                var report = fake.LastReport(state.Now());
                 var ids = (JsonNode.Parse(text)?["ids"] as JsonArray)?.Select(n => n?.GetValue<string>()).ToList() ?? [];
                 var devices = new JsonArray();
                 if (ids.Contains(FakeShelly.DeviceId))
                 {
+                    var status = new JsonObject
+                    {
+                        ["temperature:0"] = new JsonObject { ["id"] = 0, ["tC"] = fake.Temperature, ["tF"] = (fake.Temperature * 9 / 5) + 32 },
+                        ["humidity:0"] = new JsonObject { ["id"] = 0, ["rh"] = fake.Humidity },
+                        ["devicepower:0"] = new JsonObject
+                        {
+                            ["id"] = 0,
+                            ["battery"] = new JsonObject { ["V"] = 5.6, ["percent"] = fake.Battery },
+                            ["external"] = new JsonObject { ["present"] = false },
+                        },
+                        ["sys"] = new JsonObject { ["unixtime"] = fake.ClockSet ? (report + fake.ClockAhead).ToUnixTimeSeconds() : null },
+                    };
+                    if (fake.CloudTs)
+                    {
+                        status["ts"] = report.ToUnixTimeSeconds() + 0.44;
+                    }
+
+                    if (fake.CloudUpdated)
+                    {
+                        status["_updated"] = report.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    }
+
+                    // As the cloud does: with a pick, only the named fields of the status are sent.
+                    if (JsonNode.Parse(text)?["pick"]?["status"] is JsonArray pick)
+                    {
+                        var picked = pick.Select(n => n?.GetValue<string>()).ToHashSet();
+                        foreach (var field in status.Select(f => f.Key).Where(k => !picked.Contains(k)).ToList())
+                        {
+                            status.Remove(field);
+                        }
+                    }
+
                     devices.Add(new JsonObject
                     {
                         ["id"] = FakeShelly.DeviceId,
@@ -78,18 +140,7 @@ public static class FakeShellyApp
                         ["code"] = "S3SN-0U12A",
                         ["gen"] = "G3",
                         ["online"] = 0,
-                        ["status"] = new JsonObject
-                        {
-                            ["temperature:0"] = new JsonObject { ["id"] = 0, ["tC"] = fake.Temperature, ["tF"] = (fake.Temperature * 9 / 5) + 32 },
-                            ["humidity:0"] = new JsonObject { ["id"] = 0, ["rh"] = fake.Humidity },
-                            ["devicepower:0"] = new JsonObject
-                            {
-                                ["id"] = 0,
-                                ["battery"] = new JsonObject { ["V"] = 5.6, ["percent"] = fake.Battery },
-                                ["external"] = new JsonObject { ["present"] = false },
-                            },
-                            ["sys"] = new JsonObject { ["unixtime"] = fake.LastReport(state.Now()).ToUnixTimeSeconds() },
-                        },
+                        ["status"] = status,
                         ["settings"] = new JsonObject { ["sys"] = new JsonObject { ["device"] = new JsonObject { ["name"] = "Stue" } } },
                     });
                 }

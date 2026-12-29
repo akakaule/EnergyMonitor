@@ -33,7 +33,7 @@ const INDOOR_FRESH_MS = 60 * 60 * 1000;
 function Reading({ label, t, alwaysWhen, withHumidity = false }: { label: string; t: Temperature; alwaysWhen: boolean; withHumidity?: boolean }) {
   // The moment the card was drawn; the overview is fetched again whenever it is opened.
   const [drawnAt] = useState(() => Date.now());
-  const old = drawnAt - new Date(t.measuredAtUtc).getTime() > INDOOR_FRESH_MS;
+  const old = t.measuredAtUtc === null || drawnAt - new Date(t.measuredAtUtc).getTime() > INDOOR_FRESH_MS;
   const note = t.online === false ? 'offline' : alwaysWhen || old ? measuredAt(t.measuredAtUtc) : null;
   return (
     <span className="temp">

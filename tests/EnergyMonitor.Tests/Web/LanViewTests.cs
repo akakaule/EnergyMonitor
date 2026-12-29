@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net;
 using EnergyMonitor.FakeUpstreams;
+using EnergyMonitor.Web.Api;
 using EnergyMonitor.Web.Auth;
 using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Lan;
@@ -45,6 +47,23 @@ public class LanViewTests : IAsyncLifetime
         Assert.Contains("<strong>Sommerhus</strong>", html); // the open alarm, under its property
         Assert.Contains($"http-equiv=\"refresh\" content=\"{LanView.RefreshSeconds}\"", html);
         Assert.DoesNotContain("<script", html);
+    }
+
+    [Theory]
+    [InlineData(null, "ukendt tidspunkt")]
+    [InlineData("2026-11-07T15:00:00Z", "7/11 kl. 16:00")]
+    [InlineData("2025-11-07T15:00:00Z", "7/11 2025 kl. 16:00")]
+    public void Page_SaysWhenARoomReadingWasMeasured(string? measuredAt, string shown)
+    {
+        var property = new PropertyDto(
+            "sommerhus", "Sommerhus", true, true, "…0028", "Normal", "Normal", false, null, null, null, null, null, null,
+            [], false, null, null, 0, [], null, null, true, null, false, null, null, "e4b063f0a1b2",
+            new TemperatureDto(20.7, measuredAt is null ? null : DateTimeOffset.Parse(measuredAt, CultureInfo.InvariantCulture), 38.9));
+
+        var html = LanView.Render([property], [], AppFactory.Start);
+
+        Assert.Contains("Rum <strong>20,7", html);
+        Assert.Contains($"· {shown}<", html);
     }
 
     [Fact]

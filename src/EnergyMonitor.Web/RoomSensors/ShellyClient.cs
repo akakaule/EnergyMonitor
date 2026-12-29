@@ -24,7 +24,7 @@ public sealed class ShellyOptions
 }
 
 /// <summary>A room sensor's latest reading as Shelly Cloud holds it.</summary>
-/// <param name="MeasuredAtUtc">When the sensor sent it. A battery sensor sleeps between readings, so this can be hours old.</param>
+/// <param name="MeasuredAtUtc">When the sensor sent it. A battery sensor sleeps between readings, so this can be hours old. Null when neither the sensor nor the cloud gives a usable time.</param>
 /// <param name="Online">Shelly Cloud's flag; a sleeping battery sensor is usually reported offline.</param>
 public sealed record RoomSensorReading(
     string DeviceId,
@@ -68,10 +68,11 @@ public sealed class ShellyClient(IHttpClientFactory httpClientFactory, IOptionsM
 
     private static readonly string[] Select = ["status", "settings"];
 
-    // sys holds the device's clock as of its last report; the cloud keeps a sleeping sensor's last status.
+    // sys holds the device's clock as of its last report, ts and _updated the cloud's time of it. The cloud keeps a
+    // sleeping sensor's last status, and sends only the fields named here.
     private static readonly object Pick = new
     {
-        status = new[] { "temperature:0", "humidity:0", "devicepower:0", "sys" },
+        status = new[] { "temperature:0", "humidity:0", "devicepower:0", "sys", "ts", "_updated" },
         settings = new[] { "sys" },
     };
 
@@ -185,24 +186,29 @@ public sealed class ShellyClient(IHttpClientFactory httpClientFactory, IOptionsM
     }
 
     /// <summary>
-    /// When the sensor last reported: the device clock in its last status (<c>sys.unixtime</c>), else the
-    /// cloud's own update time, else now. A time in the future, or over a year back, is a wrong clock: now.
+    /// When the sensor last reported: its own clock in its last status (<c>sys.unixtime</c>), else the cloud's time of
+    /// that status (<c>ts</c>, <c>_updated</c>), else null: unknown, never the time of asking. The sensor's clock is null
+    /// when it reported before it had fetched the time after waking, and wrong when it is after the cloud's time or over a
+    /// year before it; that comparison gives the same answer each time the same report is read. Only when the cloud gives
+    /// no time is the clock held against <paramref name="now"/> instead.
     /// </summary>
-    private static DateTimeOffset MeasuredAt(JsonElement? status, DateTimeOffset now)
+    private static DateTimeOffset? MeasuredAt(JsonElement? status, DateTimeOffset now)
     {
-        DateTimeOffset? reported = null;
-        if (Number(Child(status, "sys"), "unixtime") is { } unix && unix > 0)
-        {
-            reported = DateTimeOffset.FromUnixTimeSeconds((long)unix);
-        }
-        else if (String(status, "_updated") is { } updated
-            && DateTimeOffset.TryParse(updated, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
-        {
-            reported = parsed;
-        }
-
-        return reported is { } at && at <= now.AddMinutes(5) && at >= now.AddYears(-1) ? (at <= now ? at : now) : now;
+        var cloud = Within(UnixTime(Number(status, "ts")), Earliest, now) ?? Within(UtcTime(String(status, "_updated")), Earliest, now);
+        var latest = cloud ?? now;
+        return Within(UnixTime(Number(Child(status, "sys"), "unixtime")), latest.AddYears(-1), latest) ?? cloud;
     }
+
+    /// <summary>A cloud time before this is no time of a report. Fixed, so that a report never outlives its own time.</summary>
+    private static readonly DateTimeOffset Earliest = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static DateTimeOffset? Within(DateTimeOffset? time, DateTimeOffset from, DateTimeOffset to) => time >= from && time <= to ? time : null;
+
+    private static DateTimeOffset? UnixTime(double? seconds) =>
+        seconds > 0 && seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds() ? DateTimeOffset.FromUnixTimeSeconds((long)seconds.Value) : null;
+
+    private static DateTimeOffset? UtcTime(string? text) =>
+        DateTimeOffset.TryParseExact(text, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var time) ? time : null;
 
     private static JsonElement? Child(JsonElement? element, string name) =>
         element is { ValueKind: JsonValueKind.Object } e && e.TryGetProperty(name, out var value) ? value : null;
