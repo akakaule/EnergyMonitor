@@ -21,6 +21,7 @@ public sealed record IndoorRow(string Label, string Source, IReadOnlyDictionary<
 /// (the original iPad mini stops at iOS 9: no CSS grid, no time zones in <c>Intl</c>, no ES modules).
 /// The page is rendered on the server as plain HTML and CSS without script, and reloads itself.
 /// <para>
+/// The app listens on <c>Lan:Port</c> for the whole network only with <c>Lan:Enabled</c>; it is off by default.
 /// With <c>Lan:Port</c> set, requests that arrive on that port may only <c>GET</c> this page: no API, no MCP,
 /// no PWA, so nothing on the network can change a setting or the heat pump. The page itself requires a viewer
 /// like the rest of the app; it is open only where the app runs without sign-in.
@@ -45,6 +46,30 @@ public static class LanView
 
     /// <summary>The battery room sensor reports about every two hours when the room is steady.</summary>
     private static readonly TimeSpan RoomSensorHold = TimeSpan.FromHours(4);
+
+    /// <summary>Opens <c>Lan:Port</c> on every interface, next to the app's own addresses, when <c>Lan:Enabled</c> is true.</summary>
+    public static void ListenOnLan(this WebApplicationBuilder builder)
+    {
+        if (ListenUrls(builder.Configuration) is { } urls)
+        {
+            builder.WebHost.UseUrls(urls);
+        }
+    }
+
+    /// <summary>The addresses to listen on with the LAN port added, or null to leave them as they are: the LAN page is off.</summary>
+    internal static string? ListenUrls(IConfiguration configuration)
+    {
+        if (!configuration.GetValue<bool>("Lan:Enabled"))
+        {
+            return null;
+        }
+
+        // Without a port the guard below is off; without the app's own addresses, adding one would replace its default.
+        var port = configuration.GetValue<int>("Lan:Port");
+        return port > 0 && configuration[WebHostDefaults.ServerUrlsKey] is { Length: > 0 } urls
+            ? $"{urls};http://0.0.0.0:{port}"
+            : throw new InvalidOperationException("Lan:Enabled needs Lan:Port and ASPNETCORE_URLS.");
+    }
 
     /// <summary>Lets requests on the LAN port reach only this page (and its home screen icon).</summary>
     public static void UseLanGuard(this WebApplication app)

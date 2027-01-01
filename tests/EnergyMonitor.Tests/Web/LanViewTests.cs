@@ -7,6 +7,7 @@ using EnergyMonitor.Web.HeatPump;
 using EnergyMonitor.Web.Lan;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 
 namespace EnergyMonitor.Tests.Web;
 
@@ -65,6 +66,24 @@ public class LanViewTests : IAsyncLifetime
         Assert.Contains("Rum <strong>20,7", html);
         Assert.Contains($"· {shown}<", html);
     }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("false", null)]
+    [InlineData("true", "http://127.0.0.1:8080;http://0.0.0.0:8090")]
+    public void TheLanPort_IsOpenedOnlyWhenEnabled(string? enabled, string? urls) =>
+        Assert.Equal(urls, LanView.ListenUrls(Settings(enabled, "8090", "http://127.0.0.1:8080")));
+
+    [Theory]
+    [InlineData(null, "http://127.0.0.1:8080")] // the port would be open without the guard
+    [InlineData("8090", null)]
+    public void Enabled_WithoutAPortOrTheAppsOwnAddress_DoesNotStart(string? port, string? urls) =>
+        Assert.Throws<InvalidOperationException>(() => LanView.ListenUrls(Settings("true", port, urls)));
+
+    private static IConfiguration Settings(string? enabled, string? port, string? urls) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Lan:Enabled"] = enabled, ["Lan:Port"] = port, ["urls"] = urls })
+            .Build();
 
     [Fact]
     public async Task Root_RedirectsToThePage()

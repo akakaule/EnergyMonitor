@@ -11,14 +11,14 @@ services:
       context: ../..
     image: energy-monitor:local
     restart: unless-stopped
-    # Host networking with Kestrel bound to 127.0.0.1: nothing but this machine (and `tailscale serve`
-    # on it) can reach the app. The app has no sign-in, so never publish this port any other way.
+    # Host networking with Kestrel bound to 127.0.0.1 (but see Lan__Port): nothing but this machine (and `tailscale serve`
+    # on it) can reach the app. The app has no sign-in, so never publish port 8080 any other way.
     network_mode: host
     env_file: .env
     environment:
-      # 8090 is for the home network: Lan__Port makes it answer only the read-only page /lan, for old tablets
-      # that cannot run the PWA. It is answered only under the names in LAN_HOST, and ufw must let it in.
-      ASPNETCORE_URLS: http://127.0.0.1:8080;http://0.0.0.0:8090
+      ASPNETCORE_URLS: http://127.0.0.1:8080
+      # For the home network, and closed unless Lan__Enabled=true in .env: this port is then opened on every
+      # interface and answers only the read-only page /lan, for old tablets that cannot run the PWA.
       Lan__Port: "8090"
       # No proxy in front that could be trusted to report client addresses.
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "false"

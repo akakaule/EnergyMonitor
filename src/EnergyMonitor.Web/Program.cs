@@ -36,6 +36,9 @@ if (builder.Configuration["KeyVault:Uri"] is { Length: > 0 } vaultUri)
         new AzureKeyVaultConfigurationOptions { ReloadInterval = TimeSpan.FromMinutes(30) });
 }
 
+// After the last configuration source, so that the listener and its guard (UseLanGuard) see the same settings.
+builder.ListenOnLan();
+
 if (builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"] is { Length: > 0 })
 {
     builder.Logging.AddOpenTelemetry(logging => logging.AddAzureMonitorLogExporter());
