@@ -257,6 +257,8 @@ export interface RoomSensor {
   battery: number | null;
   /** When the sensor last reported. A battery sensor sleeps between reports, so this can be hours old. Null with a reading: the time is unknown. */
   measuredAtUtc: string | null;
+  /** Why this sensor was not read at the last collection, as an error code. Older servers leave it out. */
+  error?: string | null;
 }
 
 export interface RoomSensorStatus {
@@ -461,6 +463,8 @@ const ERRORS: Record<string, string> = {
   invalid_room_sensor: 'Rumsensorens enheds-id må kun have bogstaver, tal, - og _ (f.eks. e4b063f0a1b2).',
   shelly_not_configured: 'Der er ikke sat en Shelly Cloud-nøgle og server op på serveren.',
   shelly_key_rejected: 'Shelly Cloud afviste nøglen. Den skal udskiftes på serveren (den skifter, når kodeordet til Shelly-kontoen skiftes).',
+  shelly_no_own_key: 'Ejendommen mangler sin egen Shelly-nøgle på serveren, og den fælles nøgle gav ikke sensoren. Er nøglen sat, så kontrollér enheds-id’et.',
+  shelly_device_not_returned: 'Shelly Cloud sendte ikke sensoren. Ejendommens nøgle giver ikke adgang til den, eller enheds-id’et er forkert.',
   shelly_rate_limited: 'Shelly Cloud begrænser antallet af kald lige nu.',
   shelly_error: 'Shelly Cloud svarede med en fejl. Der prøves igen ved næste aflæsning.',
   shelly_unreachable: 'Der er ingen forbindelse til Shelly Cloud.',

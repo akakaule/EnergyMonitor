@@ -126,7 +126,10 @@ export function PropertyDetail({ id }: { id: string }) {
   const roomSensorOn = features.data?.roomSensor ?? false;
   const roomSensors = useLoad(() => (roomSensorOn ? api.roomSensors() : Promise.resolve(null)), `roomsensors|${roomSensorOn}`);
   const sensors = roomSensors.data?.sensors.filter((s) => s.propertyId === id) ?? [];
-  const sensorError = roomSensors.data?.lastError ? codeText(roomSensors.data.lastError) : null;
+  const sensorError = (s: RoomSensor) => {
+    const code = s.error ?? roomSensors.data?.lastError;
+    return code ? codeText(code) : null;
+  };
   const property = properties.data?.find((p) => p.id === id);
 
   // The overview shows one property at a time: the way back leads to this one.
@@ -175,7 +178,7 @@ export function PropertyDetail({ id }: { id: string }) {
       </div>
 
       {devices.map((d) => <HeatPumpCard key={d.id} device={d} />)}
-      {sensors.map((s) => <RoomSensorCard key={s.id} sensor={s} error={sensorError} />)}
+      {sensors.map((s) => <RoomSensorCard key={s.id} sensor={s} error={sensorError(s)} />)}
 
       <div className="controls">
         <div className="segmented" role="group" aria-label="Periode">

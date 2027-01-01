@@ -12,12 +12,15 @@ namespace EnergyMonitor.Web.RoomSensors;
 public sealed class RoomSensorStore(ITableBackend tables) : ReadingStore(tables, "roomsensor");
 
 /// <summary>What the last collection found, kept across restarts. <see cref="Sensors"/> survive a failed collection.</summary>
+/// <param name="LastError">Why nothing could be read; null when Shelly Cloud answered for at least one property.</param>
+/// <param name="Errors">Why a sensor was not read in the last collection, by device id.</param>
 public sealed record RoomSensorStatus(
     DateTimeOffset? LastSuccessAtUtc,
     DateTimeOffset? LastAttemptAtUtc,
     string? LastError,
     int ConsecutiveFailures,
-    IReadOnlyList<RoomSensorReading> Sensors)
+    IReadOnlyList<RoomSensorReading> Sensors,
+    IReadOnlyDictionary<string, string>? Errors = null)
 {
     public static readonly RoomSensorStatus Empty = new(null, null, null, 0, []);
 }
@@ -84,10 +87,10 @@ public sealed partial class RoomSensorCollector(
         }
     }
 
-    /// <summary>One collection. Returns false when it did not run: disabled, not configured, or another run in progress.</summary>
+    /// <summary>One collection. Returns false when it did not run: disabled, or another run in progress.</summary>
     public async Task<bool> CollectAsync(CancellationToken ct)
     {
-        if (!options.CurrentValue.Enabled || !shelly.IsConfigured || !await _gate.WaitAsync(0, ct))
+        if (!options.CurrentValue.Enabled || !await _gate.WaitAsync(0, ct))
         {
             return false;
         }
@@ -99,9 +102,9 @@ public sealed partial class RoomSensorCollector(
             RoomSensorStatus status;
             try
             {
-                var ids = (await properties.ListAsync(ct)).Select(p => p.RoomSensorId).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
-                var readings = ids.Count == 0 ? [] : await shelly.ReadAsync(ids, ct);
-                foreach (var reading in readings)
+                var sensors = (await properties.ListAsync(ct)).Where(p => p.RoomSensorId is not null).Select(p => (PropertyId: p.Id, DeviceId: p.RoomSensorId!)).ToList();
+                var round = await shelly.ReadAsync(sensors, ct);
+                foreach (var reading in round.Readings)
                 {
                     // Without a time there is no place for it in the history; a made-up one would add a point per collection.
                     if (reading.MeasuredAtUtc is { } at)
@@ -110,17 +113,32 @@ public sealed partial class RoomSensorCollector(
                     }
                 }
 
-                status = new RoomSensorStatus(now, now, null, 0, readings);
-                LogCollected(logger, readings.Count, ids.Count);
-            }
-            catch (ShellyException ex)
-            {
-                status = previous with { LastAttemptAtUtc = now, LastError = ex.Code, ConsecutiveFailures = previous.ConsecutiveFailures + 1 };
-                LogFailed(logger, ex.Code, status.ConsecutiveFailures);
+                foreach (var (propertyId, deviceId) in sensors)
+                {
+                    if (round.Errors.TryGetValue(deviceId, out var code))
+                    {
+                        LogNotRead(logger, propertyId, code);
+                    }
+                }
+
+                // A sensor whose request failed keeps its last reading; one that Shelly Cloud left out has none.
+                var kept = previous.Sensors.Where(s => round.Errors.TryGetValue(s.DeviceId, out var code) && code is not (ShellyException.NoOwnKey or ShellyException.DeviceNotReturned));
+                IReadOnlyList<RoomSensorReading> latest = [.. round.Readings, .. kept];
+                if (round.Answered || sensors.Count == 0)
+                {
+                    status = new RoomSensorStatus(now, now, null, 0, latest, round.Errors);
+                    LogCollected(logger, round.Readings.Count, sensors.Select(s => s.DeviceId).Distinct(StringComparer.Ordinal).Count());
+                }
+                else
+                {
+                    var code = round.Errors.Values.First();
+                    status = new RoomSensorStatus(previous.LastSuccessAtUtc, now, code, previous.ConsecutiveFailures + 1, latest, round.Errors);
+                    LogFailed(logger, code, status.ConsecutiveFailures);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                status = previous with { LastAttemptAtUtc = now, LastError = InternalError, ConsecutiveFailures = previous.ConsecutiveFailures + 1 };
+                status = previous with { LastAttemptAtUtc = now, LastError = InternalError, ConsecutiveFailures = previous.ConsecutiveFailures + 1, Errors = null };
                 LogUnexpected(logger, status.ConsecutiveFailures, ex);
             }
 
@@ -150,6 +168,9 @@ public sealed partial class RoomSensorCollector(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Room sensor collection finished: {Readings} of {Sensors} sensor(s) read")]
     private static partial void LogCollected(ILogger logger, int readings, int sensors);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Room sensor of {PropertyId} was not read ({ErrorCode})")]
+    private static partial void LogNotRead(ILogger logger, string propertyId, string errorCode);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Room sensor collection failed ({ErrorCode}), {Failures} in a row")]
     private static partial void LogFailed(ILogger logger, string errorCode, int failures);
@@ -211,6 +232,7 @@ public static class RoomSensorEndpoints
                     humidity = reading?.Humidity,
                     battery = reading?.BatteryPercent,
                     measuredAtUtc = reading?.MeasuredAtUtc,
+                    error = status.Errors?.GetValueOrDefault(id) ?? status.LastError,
                 });
             }
 

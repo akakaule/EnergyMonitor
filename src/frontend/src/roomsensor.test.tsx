@@ -74,6 +74,22 @@ describe('room sensor on the property page', () => {
     expect(await screen.findByText(/Seneste aflæsning fejlede: Shelly Cloud afviste nøglen/)).toBeTruthy();
   });
 
+  it.each([
+    ['shelly_no_own_key', /Ejendommen mangler sin egen Shelly-nøgle/],
+    ['shelly_key_rejected', /Shelly Cloud afviste nøglen/],
+    ['shelly_device_not_returned', /Shelly Cloud sendte ikke sensoren/],
+  ])('says why this property was not read (%s)', async (error, text) => {
+    const [sensor] = status.sensors;
+    vi.mocked(api.roomSensors).mockResolvedValue({ ...status, sensors: [{ ...sensor, error }, { ...sensor, id: 'e4b063f0c3d4', propertyId: 'hus', error: null }] });
+    const { unmount } = render(<PropertyDetail id="sommerhus" />);
+    expect(await screen.findByText(text)).toBeTruthy();
+    unmount();
+
+    render(<PropertyDetail id="hus" />);
+    await screen.findByRole('region', { name: 'Rumsensor: Stue' });
+    expect(screen.queryByText(/Seneste aflæsning fejlede/)).toBeNull();
+  });
+
   it('shows nothing for a property without a sensor', async () => {
     render(<PropertyDetail id="hus" />);
 

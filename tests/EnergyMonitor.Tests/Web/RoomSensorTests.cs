@@ -219,6 +219,176 @@ public class RoomSensorTests : IAsyncLifetime
         Assert.Contains(ShellyException.KeyRejected, _app.Logs.Text, StringComparison.Ordinal);
     }
 
+    private ShellyOptions Options => _app.Get<Microsoft.Extensions.Options.IOptionsMonitor<ShellyOptions>>().CurrentValue;
+
+    /// <summary>A sensor in each house; <paramref name="homeKey"/> is Hjem's own key, and the shared key only reaches Sommerhus.</summary>
+    private async Task TwoHousesAsync(string? homeKey, string? homeServer = null)
+    {
+        (await SetSensorAsync(FakeShelly.DeviceId)).EnsureSuccessStatusCode();
+        var store = _app.Get<IPropertyStore>();
+        await store.UpsertAsync((await store.GetAsync("hjem", default))! with { RoomSensorId = FakeShelly.SecondDeviceId }, default);
+        Options.Properties.Clear(); // a developer's user secrets may hold a real one
+        if (homeKey is not null)
+        {
+            Options.Properties["hjem"] = new ShellyKeyOptions { AuthKey = homeKey, ServerUri = homeServer };
+        }
+    }
+
+    /// <summary>Each property's temperature and error code, as the browser gets them.</summary>
+    private async Task<Dictionary<string, (double? Temperature, string? Error)>> HousesAsync()
+    {
+        using var client = _app.ClientFor(AppFactory.Viewer);
+        var json = await client.GetJsonAsync("/api/roomsensors");
+        Assert.DoesNotContain("KEY", json.GetRawText(), StringComparison.Ordinal);
+        return json.GetProperty("sensors").EnumerateArray().ToDictionary(
+            s => s.GetProperty("propertyId").GetString()!,
+            s => (s.GetProperty("temperature").ValueKind == JsonValueKind.Null ? (double?)null : s.GetProperty("temperature").GetDouble(), s.GetProperty("error").GetString()));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("http://fake/shelly/")]
+    public async Task EachHouse_IsReadWithItsOwnKey_ASecondApart(string? homeServer)
+    {
+        await TwoHousesAsync(FakeShelly.SecondAuthKey, homeServer);
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        var houses = await HousesAsync();
+        Assert.Equal((9.8, null), houses["hjem"]);
+        Assert.Equal((9.8, null), houses["sommerhus"]);
+        var asked = _app.Fake.Locked(() => _app.Fake.Shelly.Bodies.Select(b => JsonDocument.Parse(b).RootElement.GetProperty("ids").EnumerateArray().Select(e => e.GetString()).Single()).Order().ToList());
+        Assert.Equal([FakeShelly.DeviceId, FakeShelly.SecondDeviceId], asked);
+        Assert.Equal([TimeSpan.FromSeconds(1.1)], _app.Delayer.Delays);
+        Assert.Contains("2 of 2 sensor(s) read", _app.Logs.Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, ShellyException.NoOwnKey)]
+    [InlineData(" ", ShellyException.NoOwnKey)]
+    [InlineData("wrong-KEY", ShellyException.KeyRejected)]
+    [InlineData(FakeShelly.AuthKey, ShellyException.DeviceNotReturned)] // the other house's key
+    public async Task HouseWithoutAWorkingKey_SaysWhy_AndTheOtherIsStillRead(string? homeKey, string expected)
+    {
+        await TwoHousesAsync(homeKey);
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        var houses = await HousesAsync();
+        Assert.Equal((null, expected), houses["hjem"]);
+        Assert.Equal((9.8, null), houses["sommerhus"]);
+        var status = await _app.Get<RoomSensorStateService>().GetStatusAsync(default);
+        Assert.Null(status.LastError);
+        Assert.Equal(_app.Time.GetUtcNow(), status.LastSuccessAtUtc);
+        Assert.Contains($"Room sensor of hjem was not read ({expected})", _app.Logs.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Room sensor of sommerhus was not read", _app.Logs.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("KEY", _app.Logs.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SharedKeyRefused_DoesNotStopTheHouseWithItsOwnKey_AndKeepsTheLastReading()
+    {
+        await TwoHousesAsync(FakeShelly.SecondAuthKey);
+        await CollectAsync(TimeSpan.FromSeconds(1));
+        _app.Fake.Locked(() =>
+        {
+            _app.Fake.Shelly.RejectedKeys.Add(FakeShelly.AuthKey);
+            return _app.Fake.Shelly.Temperature = 21.3;
+        });
+        await CollectAsync(TimeSpan.FromMinutes(30));
+
+        var houses = await HousesAsync();
+        Assert.Equal((21.3, null), houses["hjem"]);
+        Assert.Equal((9.8, ShellyException.KeyRejected), houses["sommerhus"]);
+
+        _app.Fake.Locked(() => _app.Fake.Shelly.RejectedKeys.Remove(FakeShelly.AuthKey));
+        await CollectAsync(TimeSpan.FromMinutes(30));
+        Assert.Equal((21.3, null), (await HousesAsync())["sommerhus"]);
+    }
+
+    [Fact]
+    public async Task OnlyAnOwnKey_ReadsThatHouse_AndTheOtherHasNone()
+    {
+        await TwoHousesAsync(FakeShelly.SecondAuthKey);
+        Options.AuthKey = null;
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        var houses = await HousesAsync();
+        Assert.Equal((9.8, null), houses["hjem"]);
+        Assert.Equal((null, ShellyException.NotConfigured), houses["sommerhus"]);
+    }
+
+    [Fact]
+    public async Task NoKeyAtAll_IsSaidForBothHouses_WithoutACall()
+    {
+        await TwoHousesAsync(null);
+        Options.AuthKey = null;
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        var houses = await HousesAsync();
+        Assert.Equal((null, ShellyException.NotConfigured), houses["hjem"]);
+        Assert.Equal((null, ShellyException.NotConfigured), houses["sommerhus"]);
+        Assert.Equal(0, _app.Fake.Locked(() => _app.Fake.Shelly.Calls));
+        Assert.Equal(ShellyException.NotConfigured, (await _app.Get<RoomSensorStateService>().GetStatusAsync(default)).LastError);
+    }
+
+    [Fact]
+    public async Task OwnServer_IsUsedForThatHouseOnly()
+    {
+        await TwoHousesAsync(FakeShelly.SecondAuthKey, "http://fake/not-shelly");
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        var houses = await HousesAsync();
+        Assert.Equal((null, ShellyException.Error), houses["hjem"]);
+        Assert.Equal((9.8, null), houses["sommerhus"]);
+    }
+
+    [Fact]
+    public async Task ACollectionRightAfterAnother_AlsoKeepsToOneRequestASecond()
+    {
+        (await SetSensorAsync(FakeShelly.DeviceId)).EnsureSuccessStatusCode();
+        await CollectAsync(TimeSpan.FromSeconds(1));
+        Assert.Empty(_app.Delayer.Delays);
+        await CollectAsync(TimeSpan.FromSeconds(0.5));
+        Assert.Equal([TimeSpan.FromSeconds(0.6)], _app.Delayer.Delays);
+        await CollectAsync(TimeSpan.FromSeconds(2));
+        Assert.Single(_app.Delayer.Delays);
+    }
+
+    [Fact]
+    public async Task SensorLinkedToBothHouses_IsReadWithTheKeyThatReachesIt()
+    {
+        await TwoHousesAsync(FakeShelly.SecondAuthKey);
+        var store = _app.Get<IPropertyStore>();
+        await store.UpsertAsync((await store.GetAsync("hjem", default))! with { RoomSensorId = FakeShelly.DeviceId }, default);
+        await CollectAsync(TimeSpan.FromSeconds(1));
+
+        var houses = await HousesAsync();
+        Assert.Equal((9.8, null), houses["hjem"]);
+        Assert.Equal((9.8, null), houses["sommerhus"]);
+    }
+
+    [Fact]
+    public void OwnKey_ComesFromSettingsNamedAfterTheProperty()
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationManager();
+        configuration["Shelly:AuthKey"] = "shared";
+        configuration["Shelly:Properties:HJEM:AuthKey"] = "own";
+        var options = new ShellyOptions();
+        Microsoft.Extensions.Configuration.ConfigurationBinder.Bind(configuration.GetSection("Shelly"), options);
+        Assert.Equal("shared", options.AuthKey);
+        Assert.Equal("own", options.Properties["hjem"].AuthKey);
+    }
+
+    [Fact]
+    public async Task StatusStoredByAnOlderVersion_IsStillRead()
+    {
+        await _app.Get<IStateStore>().SetAsync("roomsensor|status", """{"consecutiveFailures":0,"sensors":[{"deviceId":"e4b063f0a1b2","temperatureC":7.5,"online":false}]}""", default);
+        await TwoHousesAsync(null);
+
+        var houses = await HousesAsync();
+        Assert.Equal((7.5, null), houses["sommerhus"]);
+        Assert.Equal((null, null), houses["hjem"]);
+    }
+
     [Fact]
     public async Task Property_TakesASensorId_KeepsItWhenNotSent_AndClearsItWhenEmpty()
     {

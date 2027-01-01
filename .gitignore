@@ -16,4 +16,6 @@ __queuestorage__/
 
 # Local Linux installation: secrets and the database
 deploy/local/.env
+deploy/local/.env.*
+!deploy/local/.env.example
 deploy/local/data/

@@ -7,6 +7,8 @@ internal static class FakeProgram
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddSingleton<FakeState>();
+        // Its request lines have the whole query, and so the key of a developer whose real one is set.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 
         var app = builder.Build();
         app.MapFakeUpstreams();

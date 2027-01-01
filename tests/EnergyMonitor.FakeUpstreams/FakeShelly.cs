@@ -4,13 +4,22 @@ using System.Text.Json.Nodes;
 namespace EnergyMonitor.FakeUpstreams;
 
 /// <summary>
-/// State of the fake Shelly Cloud: one H&amp;T room sensor ("Stue") that reports every half hour and is asleep
-/// (offline) in between, as a battery sensor is. Guarded by <see cref="FakeState.Locked{T}"/>.
+/// State of the fake Shelly Cloud: two H&amp;T room sensors under a key each ("Stue" and "Entré") that report every half
+/// hour and are asleep (offline) in between, as a battery sensor is. As the cloud does, it leaves a device that the key
+/// gives no access to out of its answer, without an error. Guarded by <see cref="FakeState.Locked{T}"/>.
 /// </summary>
 public sealed class FakeShelly
 {
     public const string AuthKey = "shelly-AUTH-KEY-do-not-log";
     public const string DeviceId = "e4b063f0a1b2";
+    public const string SecondAuthKey = "shelly-SECOND-KEY-do-not-log";
+    public const string SecondDeviceId = "e4b063f0c3d4";
+
+    private static readonly Dictionary<string, (string DeviceId, string Name)> Devices = new()
+    {
+        [AuthKey] = (DeviceId, "Stue"),
+        [SecondAuthKey] = (SecondDeviceId, "Entré"),
+    };
 
     public double Temperature { get; set; } = 9.8;
 
@@ -42,6 +51,9 @@ public sealed class FakeShelly
     /// <summary>Every call answers 503.</summary>
     public bool Down { get; set; }
 
+    /// <summary>Keys that are no longer valid, as after a change of the account's password.</summary>
+    public HashSet<string> RejectedKeys { get; } = [];
+
     public int Calls { get; set; }
 
     /// <summary>The request bodies the fake received, so a test can see what the app asked for.</summary>
@@ -59,7 +71,12 @@ public sealed class FakeShelly
         CloudTs = true;
         CloudUpdated = true;
         Down = false;
+        RejectedKeys.Clear();
     }
+
+    /// <summary>The device that <paramref name="key"/> gives access to; null when the key is not valid.</summary>
+    public (string DeviceId, string Name)? DeviceOf(string? key) =>
+        key is not null && !RejectedKeys.Contains(key) && Devices.TryGetValue(key, out var device) ? device : null;
 
     public DateTimeOffset LastReport(DateTimeOffset now)
     {
@@ -91,7 +108,7 @@ public static class FakeShellyApp
                     return Results.StatusCode(503);
                 }
 
-                if (request.Query["auth_key"] != FakeShelly.AuthKey)
+                if (fake.DeviceOf(request.Query["auth_key"]) is not { } device)
                 {
                     return Results.Json(new { error = "UNAUTHORIZED" }, statusCode: 401);
                 }
@@ -99,7 +116,7 @@ public static class FakeShellyApp
                 var report = fake.LastReport(state.Now());
                 var ids = (JsonNode.Parse(text)?["ids"] as JsonArray)?.Select(n => n?.GetValue<string>()).ToList() ?? [];
                 var devices = new JsonArray();
-                if (ids.Contains(FakeShelly.DeviceId))
+                if (ids.Contains(device.DeviceId))
                 {
                     var status = new JsonObject
                     {
@@ -135,13 +152,13 @@ public static class FakeShellyApp
 
                     devices.Add(new JsonObject
                     {
-                        ["id"] = FakeShelly.DeviceId,
+                        ["id"] = device.DeviceId,
                         ["type"] = "S3SN-0U12A",
                         ["code"] = "S3SN-0U12A",
                         ["gen"] = "G3",
                         ["online"] = 0,
                         ["status"] = status,
-                        ["settings"] = new JsonObject { ["sys"] = new JsonObject { ["device"] = new JsonObject { ["name"] = "Stue" } } },
+                        ["settings"] = new JsonObject { ["sys"] = new JsonObject { ["device"] = new JsonObject { ["name"] = device.Name } } },
                     });
                 }
 

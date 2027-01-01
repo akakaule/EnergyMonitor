@@ -1,11 +1,11 @@
 #!/bin/sh
 # Writes the Eloverblik and Telegram tokens, the Sensibo API key and the Shelly Cloud key from Key Vault into
 # deploy/local/.env (mode 600). The Sensibo and Shelly keys are optional: without the secret, .env keeps whatever
-# Sensibo__ApiKey or Shelly__AuthKey it has.
+# Sensibo__ApiKey, Shelly__AuthKey or Shelly__Properties__hjem__AuthKey (Hjem's own key) it has.
 #
 # For the Linux machine. Requires `az login` (`az login --use-device-code` without a browser) with read
 # access to the vault's secrets. An existing .env keeps its other settings; otherwise it is created from
-# .env.example. The tokens are passed through the environment, never on a command line.
+# .env.example. The tokens are passed through a pipe, never on a command line or in the environment.
 #
 #   scripts/pull-secrets.sh [path/to/.env]      # KEY_VAULT=<name> overrides the vault
 #
@@ -30,7 +30,7 @@ ELOVERBLIK_TOKEN=$(get Eloverblik--RefreshToken)
 TELEGRAM_TOKEN=$(get Telegram--BotToken)
 SENSIBO_KEY=$(az keyvault secret show --vault-name "$vault" --name Sensibo--ApiKey --query value -o tsv 2>/dev/null | tr -d '\r\n') || SENSIBO_KEY=
 SHELLY_KEY=$(az keyvault secret show --vault-name "$vault" --name Shelly--AuthKey --query value -o tsv 2>/dev/null | tr -d '\r\n') || SHELLY_KEY=
-export ELOVERBLIK_TOKEN TELEGRAM_TOKEN SENSIBO_KEY SHELLY_KEY
+SHELLY_HJEM_KEY=$(az keyvault secret show --vault-name "$vault" --name Shelly--Properties--hjem--AuthKey --query value -o tsv 2>/dev/null | tr -d '\r\n') || SHELLY_HJEM_KEY=
 
 if [ -f "$target" ]; then source=$target; else source=$local_dir/.env.example; fi
 
@@ -38,20 +38,23 @@ umask 077
 tmp=$(mktemp "$(dirname "$target")/.env.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
-awk '
-  BEGIN { e = 0; t = 0; s = ENVIRON["SENSIBO_KEY"] == ""; h = ENVIRON["SHELLY_KEY"] == "" }
-  /^Eloverblik__RefreshToken=/ { print "Eloverblik__RefreshToken=" ENVIRON["ELOVERBLIK_TOKEN"]; e = 1; next }
-  /^Telegram__BotToken=/       { print "Telegram__BotToken=" ENVIRON["TELEGRAM_TOKEN"]; t = 1; next }
-  /^Sensibo__ApiKey=/ && ENVIRON["SENSIBO_KEY"] != "" { print "Sensibo__ApiKey=" ENVIRON["SENSIBO_KEY"]; s = 1; next }
-  /^Shelly__AuthKey=/ && ENVIRON["SHELLY_KEY"] != ""  { print "Shelly__AuthKey=" ENVIRON["SHELLY_KEY"]; h = 1; next }
+# The first input is the values, one a line in this order; printf is part of the shell, so they are in no process list.
+printf '%s\n' "$ELOVERBLIK_TOKEN" "$TELEGRAM_TOKEN" "$SENSIBO_KEY" "$SHELLY_KEY" "$SHELLY_HJEM_KEY" | awk '
+  NR == FNR { value[FNR] = $0; if (FNR == 5) { s = value[3] == ""; h = value[4] == ""; j = value[5] == "" } next }
+  /^Eloverblik__RefreshToken=/ { print "Eloverblik__RefreshToken=" value[1]; e = 1; next }
+  /^Telegram__BotToken=/       { print "Telegram__BotToken=" value[2]; t = 1; next }
+  /^Sensibo__ApiKey=/ && value[3] != "" { print "Sensibo__ApiKey=" value[3]; s = 1; next }
+  /^Shelly__AuthKey=/ && value[4] != ""  { print "Shelly__AuthKey=" value[4]; h = 1; next }
+  /^Shelly__Properties__hjem__AuthKey=/ && value[5] != "" { print "Shelly__Properties__hjem__AuthKey=" value[5]; j = 1; next }
   { print }
   END {
-    if (!e) print "Eloverblik__RefreshToken=" ENVIRON["ELOVERBLIK_TOKEN"]
-    if (!t) print "Telegram__BotToken=" ENVIRON["TELEGRAM_TOKEN"]
-    if (!s) print "Sensibo__ApiKey=" ENVIRON["SENSIBO_KEY"]
-    if (!h) print "Shelly__AuthKey=" ENVIRON["SHELLY_KEY"]
+    if (!e) print "Eloverblik__RefreshToken=" value[1]
+    if (!t) print "Telegram__BotToken=" value[2]
+    if (!s) print "Sensibo__ApiKey=" value[3]
+    if (!h) print "Shelly__AuthKey=" value[4]
+    if (!j) print "Shelly__Properties__hjem__AuthKey=" value[5]
   }
-' "$source" > "$tmp"
+' - "$source" > "$tmp"
 
 chmod 600 "$tmp"
 mv "$tmp" "$target"
@@ -59,6 +62,7 @@ trap - EXIT
 written="Eloverblik__RefreshToken, Telegram__BotToken"
 [ -n "$SENSIBO_KEY" ] && written="$written, Sensibo__ApiKey"
 [ -n "$SHELLY_KEY" ] && written="$written, Shelly__AuthKey"
+[ -n "$SHELLY_HJEM_KEY" ] && written="$written, Shelly__Properties__hjem__AuthKey"
 echo "Wrote $written from '$vault' to $target."
 [ -n "$SENSIBO_KEY" ] || echo "No Sensibo--ApiKey in the vault: Sensibo__ApiKey in .env is unchanged."
 [ -n "$SHELLY_KEY" ] || echo "No Shelly--AuthKey in the vault: Shelly__AuthKey in .env is unchanged."

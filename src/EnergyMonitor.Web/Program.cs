@@ -26,7 +26,7 @@ if (args is ["copy-tables", ..])
 var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 
-// Secrets (Eloverblik--RefreshToken, Telegram--BotToken, Sensibo--ApiKey, Shelly--AuthKey, Auth--ClientSecret) come from Key Vault through
+// Secrets (Eloverblik--RefreshToken, Telegram--BotToken, Sensibo--ApiKey, Shelly--AuthKey, Shelly--Properties--<property id>--AuthKey, Auth--ClientSecret) come from Key Vault through
 // the app's managed identity. Reloading lets a renewed Eloverblik token take effect without a restart.
 if (builder.Configuration["KeyVault:Uri"] is { Length: > 0 } vaultUri)
 {

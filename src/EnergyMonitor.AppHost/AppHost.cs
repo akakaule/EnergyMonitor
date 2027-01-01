@@ -30,7 +30,8 @@ if (!string.Equals(builder.Configuration["UseRealUpstreams"], "true", StringComp
         .WithEnvironment("Sensibo__ApiKey", "sensibo-KEY-do-not-log")
         .WithEnvironment("Shelly__Enabled", "true")
         .WithEnvironment("Shelly__ServerUri", ReferenceExpression.Create($"{fakeUrl}/shelly"))
-        .WithEnvironment("Shelly__AuthKey", "shelly-AUTH-KEY-do-not-log");
+        .WithEnvironment("Shelly__AuthKey", "shelly-AUTH-KEY-do-not-log")
+        .WithEnvironment("Shelly__Properties__hjem__AuthKey", "shelly-SECOND-KEY-do-not-log");
 }
 
 builder.Build().Run();

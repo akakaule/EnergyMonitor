@@ -13,4 +13,6 @@ tests/
 
 # Secrets and data of the local deployment never belong in an image.
 deploy/local/.env
+deploy/local/.env.*
+!deploy/local/.env.example
 deploy/local/data/

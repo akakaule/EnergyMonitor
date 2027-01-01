@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Copies the Eloverblik and Telegram tokens, the Sensibo API key and the Shelly Cloud key from Key Vault into the web
+    Copies the Eloverblik and Telegram tokens, the Sensibo API key and the Shelly Cloud keys from Key Vault into the web
     project's user secrets. The Sensibo and Shelly keys are optional: each is skipped when the vault does not have it.
 
 .DESCRIPTION
@@ -38,9 +38,11 @@ if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($sensibo)) {
     $secrets['Sensibo:ApiKey'] = $sensibo.Trim()
 }
 $sensibo = $null
-$shelly = az keyvault secret show --vault-name $Vault --name 'Shelly--AuthKey' --query value -o tsv 2>$null
-if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($shelly)) {
-    $secrets['Shelly:AuthKey'] = $shelly.Trim()
+foreach ($name in 'Shelly--AuthKey', 'Shelly--Properties--hjem--AuthKey') {
+    $shelly = az keyvault secret show --vault-name $Vault --name $name --query value -o tsv 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($shelly)) {
+        $secrets[$name -replace '--', ':'] = $shelly.Trim()
+    }
 }
 $shelly = $null
 $stored = @($secrets.Keys) -join ', '

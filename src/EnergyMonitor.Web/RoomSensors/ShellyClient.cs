@@ -16,12 +16,33 @@ public sealed class ShellyOptions
     /// </summary>
     public string? ServerUri { get; set; }
 
-    /// <summary>The Shelly Cloud authorization key. Key Vault secret <c>Shelly--AuthKey</c>; never sent to the browser.</summary>
+    /// <summary>
+    /// The Shelly Cloud authorization key, for every property without one of its own in <see cref="Properties"/>.
+    /// Key Vault secret <c>Shelly--AuthKey</c>; never sent to the browser.
+    /// </summary>
     public string? AuthKey { get; set; }
+
+    /// <summary>
+    /// A property's own key, by property id: <c>Shelly:Properties:hjem:AuthKey</c>, Key Vault secret
+    /// <c>Shelly--Properties--hjem--AuthKey</c>.
+    /// </summary>
+    public Dictionary<string, ShellyKeyOptions> Properties { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>How often the room sensors are read.</summary>
     public int IntervalMinutes { get; set; } = 15;
 }
+
+public sealed class ShellyKeyOptions
+{
+    public string? AuthKey { get; set; }
+
+    /// <summary>The server shown next to this key; empty when it is <see cref="ShellyOptions.ServerUri"/>.</summary>
+    public string? ServerUri { get; set; }
+}
+
+/// <summary>What one round of requests gave: the readings, and for each sensor without one the reason as a <see cref="ShellyException"/> code.</summary>
+/// <param name="Answered">Shelly Cloud answered at least one request.</param>
+public sealed record RoomSensorRound(IReadOnlyList<RoomSensorReading> Readings, IReadOnlyDictionary<string, string> Errors, bool Answered);
 
 /// <summary>A room sensor's latest reading as Shelly Cloud holds it.</summary>
 /// <param name="MeasuredAtUtc">When the sensor sent it. A battery sensor sleeps between readings, so this can be hours old. Null when neither the sensor nor the cloud gives a usable time.</param>
@@ -45,6 +66,12 @@ public sealed class ShellyException(string code, string message, Exception? inne
     public const string RateLimited = "shelly_rate_limited";
     public const string Error = "shelly_error";
 
+    /// <summary>The property has no key of its own, and the shared key did not give its sensor.</summary>
+    public const string NoOwnKey = "shelly_no_own_key";
+
+    /// <summary>The property's own key works, but Shelly Cloud left the sensor out, as it does with a device the key gives no access to.</summary>
+    public const string DeviceNotReturned = "shelly_device_not_returned";
+
     public string Code { get; } = code;
 
     public static string CodeFor(HttpStatusCode status) => status switch
@@ -66,6 +93,10 @@ public sealed class ShellyClient(IHttpClientFactory httpClientFactory, IOptionsM
     /// <summary>The cloud answers at most this many devices per request, and one request a second.</summary>
     public const int DevicesPerRequest = 10;
 
+    private static readonly TimeSpan BetweenCalls = TimeSpan.FromSeconds(1.1);
+
+    private long? _lastCall;
+
     private static readonly string[] Select = ["status", "settings"];
 
     // sys holds the device's clock as of its last report, ts and _updated the cloud's time of it. The cloud keeps a
@@ -76,8 +107,26 @@ public sealed class ShellyClient(IHttpClientFactory httpClientFactory, IOptionsM
         settings = new[] { "sys" },
     };
 
+    /// <summary>At least one key can be used.</summary>
     public bool IsConfigured =>
-        !string.IsNullOrWhiteSpace(options.CurrentValue.AuthKey) && ServerAddress(options.CurrentValue.ServerUri) is not null;
+        options.CurrentValue is var o && o.Properties.Keys.Prepend(null).Any(property => AccessFor(o, property) is not null);
+
+    /// <summary>Not a record: the text of one would hold the key.</summary>
+    private sealed class Access(Uri server, string key, bool isOwn)
+    {
+        public Uri Server => server;
+        public string Key => key;
+        public bool IsOwn => isOwn;
+    }
+
+    private static Access? AccessFor(ShellyOptions o, string? propertyId)
+    {
+        var own = propertyId is null ? null : o.Properties.GetValueOrDefault(propertyId);
+        var isOwn = !string.IsNullOrWhiteSpace(own?.AuthKey);
+        var key = isOwn ? own!.AuthKey : o.AuthKey;
+        var server = ServerAddress(isOwn && !string.IsNullOrWhiteSpace(own!.ServerUri) ? own.ServerUri : o.ServerUri);
+        return string.IsNullOrWhiteSpace(key) || server is null ? null : new Access(server, key.Trim(), isOwn);
+    }
 
     /// <summary>The server as a base address (https unless the setting names a scheme); null when it is not a server address.</summary>
     public static Uri? ServerAddress(string? serverUri)
@@ -98,28 +147,75 @@ public sealed class ShellyClient(IHttpClientFactory httpClientFactory, IOptionsM
             : null;
     }
 
-    /// <summary>The latest reading of each of <paramref name="deviceIds"/> that Shelly Cloud knows.</summary>
-    public async Task<IReadOnlyList<RoomSensorReading>> ReadAsync(IReadOnlyList<string> deviceIds, CancellationToken ct)
+    /// <summary>
+    /// The latest reading of each property's sensor, asked for with that property's key. A key that fails only costs
+    /// the sensors asked for with it.
+    /// </summary>
+    public async Task<RoomSensorRound> ReadAsync(IEnumerable<(string PropertyId, string DeviceId)> sensors, CancellationToken ct)
     {
         var o = options.CurrentValue;
-        if (string.IsNullOrWhiteSpace(o.AuthKey) || ServerAddress(o.ServerUri) is not { } server)
-        {
-            throw new ShellyException(ShellyException.NotConfigured, "Shelly Cloud is not configured.");
-        }
-
         var readings = new List<RoomSensorReading>();
-        var chunks = deviceIds.Distinct(StringComparer.Ordinal).Chunk(DevicesPerRequest).ToList();
-        for (var i = 0; i < chunks.Count; i++)
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        var answered = false;
+        foreach (var group in sensors
+            .Select(s => (s.DeviceId, Access: AccessFor(o, s.PropertyId)))
+            .DistinctBy(s => (s.DeviceId, s.Access?.Server, s.Access?.Key))
+            .GroupBy(s => (s.Access?.Server, s.Access?.Key)))
         {
-            if (i > 0)
+            foreach (var chunk in group.Chunk(DevicesPerRequest))
             {
-                await delayer.DelayAsync(TimeSpan.FromSeconds(1.1), ct);
-            }
+                if (chunk[0].Access is not { } access)
+                {
+                    SetErrors(chunk, _ => ShellyException.NotConfigured);
+                    continue;
+                }
 
-            readings.AddRange(await ReadChunkAsync(server, o.AuthKey.Trim(), chunks[i], ct));
+                await PaceAsync(ct);
+                try
+                {
+                    var read = (await ReadChunkAsync(access.Server, access.Key, [.. chunk.Select(s => s.DeviceId)], ct)).ToList();
+                    answered = true;
+                    readings.AddRange(read);
+                    SetErrors(chunk.Where(s => !read.Any(r => r.DeviceId == s.DeviceId)), s => s!.IsOwn ? ShellyException.DeviceNotReturned : ShellyException.NoOwnKey);
+                }
+                catch (ShellyException ex)
+                {
+                    SetErrors(chunk, _ => ex.Code);
+                }
+                finally
+                {
+                    _lastCall = time.GetTimestamp();
+                }
+            }
         }
 
-        return readings;
+        // A sensor linked to two properties may have been read with the key of only one of them.
+        foreach (var reading in readings)
+        {
+            errors.Remove(reading.DeviceId);
+        }
+
+        return new RoomSensorRound([.. readings.DistinctBy(r => r.DeviceId, StringComparer.Ordinal)], errors, answered);
+
+        void SetErrors(IEnumerable<(string DeviceId, Access? Access)> unread, Func<Access?, string> code)
+        {
+            foreach (var sensor in unread)
+            {
+                errors[sensor.DeviceId] = code(sensor.Access);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Waits until the last call is long enough ago, also when that was in an earlier collection or with another key,
+    /// as the keys can belong to the same account. The collector runs one collection at a time.
+    /// </summary>
+    private async Task PaceAsync(CancellationToken ct)
+    {
+        if (_lastCall is { } last && BetweenCalls - time.GetElapsedTime(last) is var wait && wait > TimeSpan.Zero)
+        {
+            await delayer.DelayAsync(wait, ct);
+        }
     }
 
     private async Task<IEnumerable<RoomSensorReading>> ReadChunkAsync(Uri server, string authKey, string[] ids, CancellationToken ct)
